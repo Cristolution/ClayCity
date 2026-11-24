@@ -1,0 +1,50 @@
+[
+  {
+    "id": "clay_runner",
+    "name": "Clay Runner",
+    "description": "Light hooded freerunner with flowing accent scarf and nimble stride built for rooftops.",
+    "sourceHint": "tools/make_characters.ts",
+    "archetype": "runner",
+    "speedScale": 1.12,
+    "jumpScale": 1.08,
+    "maxHealth": 100,
+    "defaultMoves": ["front_flip", "slide", "parkour_vault"],
+    "proportions": { "torsoWidth": 0.44, "torsoHeight": 0.56, "headScale": 0.96, "limbWidth": 0.14 }
+  },
+  {
+    "id": "astronaut",
+    "name": "Astronaut",
+    "description": "Pressurized clay explorer with rounded dome helmet, life-support pack, and accent visor trim.",
+    "sourceHint": "tools/make_characters.ts",
+    "archetype": "astronaut",
+    "speedScale": 0.98,
+    "jumpScale": 1.12,
+    "maxHealth": 115,
+    "defaultMoves": ["dive", "roll", "parkour_vault"],
+    "proportions": { "torsoWidth": 0.5, "torsoHeight": 0.58, "headScale": 1.12, "limbWidth": 0.16 }
+  },
+  {
+    "id": "clay_knight",
+    "name": "Clay Knight",
+    "description": "Great helm with a visor slit, a tall plume and a tabard in your accent colour.",
+    "sourceHint": "tools/make_characters.ts",
+    "archetype": "knight",
+    "speedScale": 1.0,
+    "jumpScale": 1.0,
+    "maxHealth": 125,
+    "defaultMoves": ["roll", "melee_swing", "front_flip"],
+    "proportions": { "torsoWidth": 0.52, "torsoHeight": 0.6, "headScale": 1.05, "limbWidth": 0.16 }
+  },
+  {
+    "id": "tin_robot",
+    "name": "Tin Robot",
+    "description": "Riveted boxy automaton with twin antennae, articulated pauldrons, and an accent chest core.",
+    "sourceHint": "tools/make_characters.ts",
+    "archetype": "robot",
+    "speedScale": 1.02,
+    "jumpScale": 0.98,
+    "maxHealth": 120,
+    "defaultMoves": ["back_flip", "slide", "dive"],
+    "proportions": { "torsoWidth": 0.48, "torsoHeight": 0.56, "headScale": 1.0, "limbWidth": 0.15 }
+  }
+]

@@ -1,0 +1,12 @@
+# Normalize line endings to LF in the repo, keep native on checkout on Windows.
+* text=auto eol=lf
+
+# Binary assets must never be line-ending mangled.
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.webp binary
+*.glb binary
+*.gltf binary
+*.mp3 binary
+*.ogg binary

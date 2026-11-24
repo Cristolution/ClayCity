@@ -1,0 +1,169 @@
+[
+  {
+    "id": "CityGrowth",
+    "name": "City Growth",
+    "description": "Dense Mediterranean clay cluster combining WFC blocks, arches, rooftop stairs, ladders, and railings.",
+    "placeParams": {
+      "density": 0.46,
+      "height": 8,
+      "towers": 0.2,
+      "alleys": 3,
+      "ladders": 10,
+      "stairs": 1.3
+    },
+    "algorithm": "hybrid",
+    "gridWidth": 34,
+    "gridDepth": 34,
+    "maxHeight": 7,
+    "heightProfile": "terraced",
+    "buildingDensity": 0.48,
+    "roadDensity": 0.25,
+    "stairFrequency": 0.18,
+    "crateDensity": 0.08,
+    "symmetric": false
+  },
+  {
+    "id": "MarketTerraces",
+    "name": "Market Terraces",
+    "description": "Stepped hillside terraces rising from south to north with three street stairs and market stalls.",
+    "placeParams": {
+      "density": 0.4,
+      "height": 7,
+      "alleys": 3,
+      "ladders": 7
+    },
+    "algorithm": "markov",
+    "gridWidth": 32,
+    "gridDepth": 34,
+    "maxHeight": 8,
+    "heightProfile": "hillside",
+    "buildingDensity": 0.42,
+    "roadDensity": 0.22,
+    "stairFrequency": 0.25,
+    "crateDensity": 0.1,
+    "symmetric": false
+  },
+  {
+    "id": "RoadFirstCity",
+    "name": "Road-First City",
+    "description": "Carves continuous wide street splines first, then grows colonnade buildings and curbs along the roadway.",
+    "placeParams": {
+      "density": 0.32,
+      "height": 6,
+      "alleys": 3,
+      "ladders": 6
+    },
+    "algorithm": "hybrid",
+    "gridWidth": 46,
+    "gridDepth": 46,
+    "maxHeight": 6,
+    "heightProfile": "flat",
+    "buildingDensity": 0.34,
+    "roadDensity": 0.45,
+    "stairFrequency": 0.1,
+    "crateDensity": 0.06,
+    "symmetric": false
+  },
+  {
+    "id": "ArenaSymmetric",
+    "name": "Arena Symmetric",
+    "description": "Balanced competitive layout mirrored across the center axis with wide flanking lanes and open tactical cover.",
+    "placeParams": {
+      "density": 0.28,
+      "height": 6,
+      "alleys": 2,
+      "ladders": 6
+    },
+    "algorithm": "wfc",
+    "gridWidth": 38,
+    "gridDepth": 38,
+    "maxHeight": 6,
+    "heightProfile": "terraced",
+    "buildingDensity": 0.26,
+    "roadDensity": 0.28,
+    "stairFrequency": 0.18,
+    "crateDensity": 0.08,
+    "symmetric": true
+  },
+  {
+    "id": "GeneralsValley",
+    "name": "Generals Valley",
+    "description": "Expansive flat tactical valley with wide armor highways and scattered strategic compounds so tanks and squads maneuver freely.",
+    "placeParams": {
+      "density": 0.18,
+      "height": 6,
+      "alleys": 1,
+      "ladders": 4
+    },
+    "algorithm": "hybrid",
+    "gridWidth": 48,
+    "gridDepth": 48,
+    "maxHeight": 5,
+    "heightProfile": "flat",
+    "buildingDensity": 0.12,
+    "roadDensity": 0.35,
+    "stairFrequency": 0.05,
+    "crateDensity": 0.08,
+    "symmetric": false
+  },
+  {
+    "id": "LaneMap",
+    "name": "Lane Map",
+    "description": "Winding creep corridor framed by elevated tower pads and defensive clay walls.",
+    "placeParams": {
+      "density": 0.16,
+      "height": 4,
+      "alleys": 0
+    },
+    "algorithm": "markov",
+    "gridWidth": 32,
+    "gridDepth": 32,
+    "maxHeight": 4,
+    "heightProfile": "flat",
+    "buildingDensity": 0.25,
+    "roadDensity": 0.35,
+    "stairFrequency": 0.05,
+    "crateDensity": 0.04,
+    "symmetric": false
+  },
+  {
+    "id": "OpenSurvivalField",
+    "name": "Open Survival Field",
+    "description": "Wide dusty expanse scattered with low clay cover obstacles, ruins, and supply crates.",
+    "placeParams": {
+      "density": 0.12,
+      "height": 4,
+      "alleys": 0,
+      "plants": 0.8
+    },
+    "algorithm": "markov",
+    "gridWidth": 44,
+    "gridDepth": 44,
+    "maxHeight": 3,
+    "heightProfile": "flat",
+    "buildingDensity": 0.12,
+    "roadDensity": 0.05,
+    "stairFrequency": 0.04,
+    "crateDensity": 0.14,
+    "symmetric": false
+  },
+  {
+    "id": "Flat",
+    "name": "Flat Studio",
+    "description": "Clean open clay floor with starter blocks ready for freehand Creative construction.",
+    "placeParams": {
+      "density": 0.1,
+      "height": 12
+    },
+    "algorithm": "flat",
+    "gridWidth": 40,
+    "gridDepth": 40,
+    "maxHeight": 12,
+    "heightProfile": "flat",
+    "buildingDensity": 0.0,
+    "roadDensity": 0.0,
+    "stairFrequency": 0.0,
+    "crateDensity": 0.0,
+    "symmetric": false
+  }
+]

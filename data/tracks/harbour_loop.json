@@ -1,0 +1,27 @@
+{
+  "id": "harbour_loop",
+  "name": "Harbour Loop",
+  "blurb": "Harbour circuit: the start straight runs the northern quay above the old town, then the road sweeps out past the breakwater, around the clay basin and back along the waterfront chicane.",
+  "width": 10,
+  "sea_z": -30,
+  "place": "harbour_loop",
+  "points": [
+    [10, 0, 56],
+    [39.49, 0, 56],
+    [68.94, 0, 55.45],
+    [92.01, 0, 38.7],
+    [96, 0, 9.89],
+    [92.81, 0, -19.13],
+    [70.67, 0, -37.08],
+    [41.26, 0, -38],
+    [11.77, 0, -31],
+    [-16.38, 0, -31.71],
+    [-29.96, 0, -6.63],
+    [-30, 0, 22.86],
+    [-19, 0, 50]
+  ],
+  "kickers": [
+    [2, 0.5],
+    [7, 0.5]
+  ]
+}

@@ -1,0 +1,448 @@
+[
+  {
+    "id": "valley_front",
+    "name": "Valley Front",
+    "subtitle": "Generals tactical basin",
+    "description": "Broad 52×52 m flat valley tailored for combined-arms RTS warfare: wide armored tank highways, central supply ridges, and spaced outpost buildings.",
+    "generatorId": "GeneralsValley",
+    "defaultSeed": 27,
+    "placeParams": {
+      "size": 52,
+      "density": 0.16,
+      "height": 6,
+      "towers": 0.1,
+      "alleys": 0,
+      "ladders": 2,
+      "windows": 0.3,
+      "arches": 0.8,
+      "domes": 0.4,
+      "railings": 0.8,
+      "scaffolds": 0.4,
+      "stairs": 0.6,
+      "doors": 0.7,
+      "plants": 0.5,
+      "lanterns": 0.4
+    },
+    "gridWidth": 52,
+    "gridDepth": 52,
+    "heightProfile": "flat",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Allied HQ", "x": 9, "y": 0, "z": 43, "radius": 6 },
+      { "id": "spawn_b", "kind": "spawn_b", "label": "Hostile HQ", "x": 43, "y": 0, "z": 9, "radius": 6 },
+      { "id": "zone_a", "kind": "zone_a", "label": "West Supply", "x": 14, "y": 0, "z": 16, "radius": 4 },
+      { "id": "zone_b", "kind": "zone_b", "label": "East Supply", "x": 38, "y": 0, "z": 36, "radius": 4 }
+    ],
+    "paths": [
+      [
+        { "x": 9, "y": 43 },
+        { "x": 26, "y": 26 },
+        { "x": 43, "y": 9 }
+      ],
+      [
+        { "x": 9, "y": 43 },
+        { "x": 14, "y": 16 },
+        { "x": 43, "y": 9 }
+      ],
+      [
+        { "x": 9, "y": 43 },
+        { "x": 38, "y": 36 },
+        { "x": 43, "y": 9 }
+      ]
+    ],
+    "overrides": [],
+    "recommendedModes": ["rts", "tank", "tdm"]
+  },
+  {
+    "id": "old_kiln",
+    "name": "Old Kiln",
+    "subtitle": "Industrial clay yard",
+    "description": "Expansive 40×40 m sun-baked brick kiln yard with spaced chimneys and broad courtyards built for tank maneuvers and gladiator duels.",
+    "generatorId": "GeneralsValley",
+    "defaultSeed": 11,
+    "placeParams": {
+      "size": 40,
+      "density": 0.2,
+      "height": 6,
+      "towers": 0.12,
+      "alleys": 1,
+      "ladders": 4,
+      "windows": 0.34,
+      "domes": 0.5,
+      "plants": 0.4,
+      "lanterns": 0.4
+    },
+    "gridWidth": 40,
+    "gridDepth": 40,
+    "heightProfile": "flat",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "South Yard", "x": 20, "y": 0, "z": 35, "radius": 4 },
+      { "id": "spawn_b", "kind": "spawn_b", "label": "North Kiln", "x": 20, "y": 0, "z": 5, "radius": 4 }
+    ],
+    "paths": [
+      [{ "x": 20, "y": 35 }, { "x": 20, "y": 5 }],
+      [{ "x": 8, "y": 30 }, { "x": 8, "y": 10 }],
+      [{ "x": 32, "y": 30 }, { "x": 32, "y": 10 }]
+    ],
+    "overrides": [],
+    "recommendedModes": ["tank", "gladiator", "tdm"]
+  },
+  {
+    "id": "dry_canal",
+    "name": "Dry Canal",
+    "subtitle": "Sunken defense channel",
+    "description": "A long 32×32 m dry stone riverbed cutting through walled embankments, flanked by raised tower pads and bridge crossings.",
+    "generatorId": "LaneMap",
+    "defaultSeed": 14,
+    "placeParams": {
+      "size": 32,
+      "density": 0.16,
+      "height": 4,
+      "towers": 0.05,
+      "alleys": 0,
+      "windows": 0.3,
+      "railings": 0.8,
+      "plants": 0.7,
+      "lanterns": 0.4
+    },
+    "gridWidth": 32,
+    "gridDepth": 32,
+    "heightProfile": "canal",
+    "zones": [
+      { "id": "enemy_spawn", "kind": "enemy_spawn", "label": "Canal Head", "x": 4, "y": 0, "z": 4, "radius": 2.5 },
+      { "id": "base", "kind": "base", "label": "Cistern Gate", "x": 27, "y": 0, "z": 27, "radius": 2.5 }
+    ],
+    "paths": [
+      [
+        { "x": 4, "y": 4 },
+        { "x": 16, "y": 4 },
+        { "x": 16, "y": 14 },
+        { "x": 7, "y": 14 },
+        { "x": 7, "y": 25 },
+        { "x": 27, "y": 25 }
+      ]
+    ],
+    "overrides": [],
+    "recommendedModes": ["tower_defense", "rts"]
+  },
+  {
+    "id": "market_steps",
+    "name": "Market Steps",
+    "subtitle": "Arena map",
+    "description": "Market Steps: a spacious 32×34 m market climbing a hillside in five terraces (0, 1, 3, 4 and 5 m), with houses and stalls on every step, stairs on three streets and plenty of 1-2 m ledges.",
+    "generatorId": "MarketTerraces",
+    "defaultSeed": 7,
+    "placeParams": {
+      "size": 32,
+      "density": 0.4,
+      "height": 7,
+      "towers": 0.18,
+      "alleys": 4,
+      "ladders": 8,
+      "windows": 0.44,
+      "domes": 0.6,
+      "lanterns": 0.7
+    },
+    "gridWidth": 32,
+    "gridDepth": 34,
+    "heightProfile": "hillside",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Attackers (South)", "x": 16, "y": 0, "z": 31, "radius": 3 },
+      { "id": "spawn_b", "kind": "spawn_b", "label": "Defenders (North)", "x": 16, "y": 5, "z": 3, "radius": 3 },
+      { "id": "zone_a", "kind": "zone_a", "label": "A", "x": 6, "y": 3, "z": 18, "radius": 2.5 },
+      { "id": "zone_b", "kind": "zone_b", "label": "B", "x": 25, "y": 4, "z": 10, "radius": 2.5 }
+    ],
+    "paths": [
+      [{ "x": 6, "y": 31 }, { "x": 6, "y": 3 }],
+      [{ "x": 16, "y": 31 }, { "x": 16, "y": 3 }],
+      [{ "x": 25, "y": 31 }, { "x": 25, "y": 3 }]
+    ],
+    "overrides": [],
+    "recommendedModes": ["tdm", "ctf", "bomb", "parkour"]
+  },
+  {
+    "id": "salt_works",
+    "name": "Salt Works",
+    "subtitle": "Open flats",
+    "description": "Expansive 44×44 m sun-bleached evaporation basins dotted with low clay barriers, crates, and ruined watchposts.",
+    "generatorId": "OpenSurvivalField",
+    "defaultSeed": 23,
+    "placeParams": {
+      "size": 44,
+      "density": 0.12,
+      "height": 4,
+      "towers": 0.05,
+      "alleys": 0,
+      "railings": 0.6,
+      "plants": 0.9,
+      "lanterns": 0.5
+    },
+    "gridWidth": 44,
+    "gridDepth": 44,
+    "heightProfile": "flat",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Center Basin", "x": 22, "y": 0, "z": 22, "radius": 4 }
+    ],
+    "paths": [],
+    "overrides": [],
+    "recommendedModes": ["survival", "tank", "rts"]
+  },
+  {
+    "id": "bell_hill",
+    "name": "Bell Hill",
+    "subtitle": "Fortified ridge",
+    "description": "Twin 38×38 m defensive bastions separated by a broad plaza, built for tactical RTS expansion and capture-the-flag runs.",
+    "generatorId": "ArenaSymmetric",
+    "defaultSeed": 31,
+    "placeParams": {
+      "size": 38,
+      "density": 0.3,
+      "height": 6,
+      "towers": 0.15,
+      "alleys": 2,
+      "ladders": 6
+    },
+    "gridWidth": 38,
+    "gridDepth": 38,
+    "heightProfile": "terraced",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Blue Bastion", "x": 5, "y": 0, "z": 19, "radius": 4 },
+      { "id": "spawn_b", "kind": "spawn_b", "label": "Red Bastion", "x": 32, "y": 0, "z": 19, "radius": 4 },
+      { "id": "flag_a", "kind": "flag_a", "label": "Blue Flag", "x": 5, "y": 0, "z": 19, "radius": 2 },
+      { "id": "flag_b", "kind": "flag_b", "label": "Red Flag", "x": 32, "y": 0, "z": 19, "radius": 2 }
+    ],
+    "paths": [
+      [{ "x": 5, "y": 19 }, { "x": 32, "y": 19 }]
+    ],
+    "overrides": [],
+    "recommendedModes": ["ctf", "rts", "tdm"]
+  },
+  {
+    "id": "olive_press",
+    "name": "Olive Press",
+    "subtitle": "Creative courtyard",
+    "description": "Wide 40×40 m flat clay studio ground seeded with the five starter architectural blocks ready for building.",
+    "generatorId": "Flat",
+    "defaultSeed": 7,
+    "placeParams": {
+      "size": 40,
+      "density": 0.1,
+      "height": 12,
+      "plants": 0.3,
+      "lanterns": 0.2
+    },
+    "gridWidth": 40,
+    "gridDepth": 40,
+    "heightProfile": "flat",
+    "openWorld": true,
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Builder Pad", "x": 20, "y": 0, "z": 21, "radius": 2 }
+    ],
+    "paths": [],
+    "overrides": [
+      { "x": 18, "y": 0, "z": 18, "tileId": "block", "rotY": 0 },
+      { "x": 20, "y": 0, "z": 17, "tileId": "window_block", "rotY": 0 },
+      { "x": 22, "y": 0, "z": 18, "tileId": "door_block", "rotY": 0 },
+      { "x": 22, "y": 0, "z": 21, "tileId": "arch", "rotY": 0 },
+      { "x": 18, "y": 0, "z": 21, "tileId": "stairs", "rotY": 0 }
+    ],
+    "recommendedModes": ["creative"]
+  },
+  {
+    "id": "twin_wells",
+    "name": "Twin Wells",
+    "subtitle": "Symmetric bomb site",
+    "description": "Spacious 34×34 m cistern plazas linked by arched colonnades and flank stairs.",
+    "generatorId": "ArenaSymmetric",
+    "defaultSeed": 19,
+    "placeParams": {
+      "size": 34,
+      "density": 0.3,
+      "height": 6,
+      "alleys": 2,
+      "ladders": 5
+    },
+    "gridWidth": 34,
+    "gridDepth": 34,
+    "heightProfile": "terraced",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Attackers", "x": 17, "y": 0, "z": 30, "radius": 3 },
+      { "id": "spawn_b", "kind": "spawn_b", "label": "Defenders", "x": 17, "y": 0, "z": 4, "radius": 3 },
+      { "id": "zone_a", "kind": "zone_a", "label": "Site A", "x": 6, "y": 0, "z": 14, "radius": 2.5 },
+      { "id": "zone_b", "kind": "zone_b", "label": "Site B", "x": 27, "y": 0, "z": 14, "radius": 2.5 }
+    ],
+    "paths": [],
+    "overrides": [],
+    "recommendedModes": ["bomb", "tdm", "ctf"]
+  },
+  {
+    "id": "old_town_ring",
+    "name": "Old Town Ring",
+    "subtitle": "Escape district",
+    "description": "Expansive 44×44 m perimeter boulevard circling clay tenements with alley shortcuts and outer escape gates.",
+    "generatorId": "RoadFirstCity",
+    "defaultSeed": 42,
+    "placeParams": {
+      "size": 44,
+      "density": 0.36,
+      "height": 7,
+      "towers": 0.18,
+      "alleys": 4,
+      "ladders": 8
+    },
+    "gridWidth": 44,
+    "gridDepth": 44,
+    "heightProfile": "flat",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Plaza Center", "x": 22, "y": 0, "z": 22, "radius": 4 },
+      { "id": "escape", "kind": "escape", "label": "Harbour Gate", "x": 5, "y": 0, "z": 5, "radius": 3.5 }
+    ],
+    "paths": [
+      [
+        { "x": 5, "y": 5 },
+        { "x": 38, "y": 5 },
+        { "x": 38, "y": 38 },
+        { "x": 5, "y": 38 },
+        { "x": 5, "y": 5 }
+      ]
+    ],
+    "overrides": [],
+    "recommendedModes": ["escape", "racing", "creative"]
+  },
+  {
+    "id": "harbour_loop",
+    "name": "Harbour Loop",
+    "subtitle": "Street circuit",
+    "description": "Fast 52×52 m clockwise street circuit threading through Mediterranean archways and broad coastal straights.",
+    "generatorId": "RoadFirstCity",
+    "defaultSeed": 88,
+    "placeParams": {
+      "size": 52,
+      "density": 0.3,
+      "height": 6,
+      "towers": 0.12,
+      "alleys": 2,
+      "ladders": 5,
+      "railings": 0.8
+    },
+    "gridWidth": 52,
+    "gridDepth": 52,
+    "heightProfile": "flat",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Start Grid", "x": 10, "y": 0, "z": 43, "radius": 4 }
+    ],
+    "paths": [
+      [
+        { "x": 8, "y": 43 },
+        { "x": 43, "y": 43 },
+        { "x": 43, "y": 24 },
+        { "x": 26, "y": 24 },
+        { "x": 26, "y": 8 },
+        { "x": 8, "y": 8 },
+        { "x": 8, "y": 43 }
+      ]
+    ],
+    "overrides": [],
+    "recommendedModes": ["racing"]
+  },
+  {
+    "id": "summit_climb",
+    "name": "Summit Climb",
+    "subtitle": "Parkour time trial",
+    "description": "Sprawling 34×34 m vertical clay citadel ascending from street arches to the highest rooftop parapet.",
+    "generatorId": "CityGrowth",
+    "defaultSeed": 7,
+    "placeParams": {
+      "size": 34,
+      "density": 0.46,
+      "height": 8,
+      "towers": 0.22,
+      "alleys": 3,
+      "ladders": 12,
+      "stairs": 1.4,
+      "windows": 0.44,
+      "railings": 1.2
+    },
+    "gridWidth": 34,
+    "gridDepth": 34,
+    "heightProfile": "terraced",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "South Gate", "x": 5, "y": 0, "z": 29, "radius": 2.5 },
+      { "id": "summit", "kind": "summit", "label": "Summit", "x": 27, "y": 5, "z": 6, "radius": 2.2 }
+    ],
+    "paths": [
+      [
+        { "x": 5, "y": 29 },
+        { "x": 13, "y": 22 },
+        { "x": 20, "y": 14 },
+        { "x": 27, "y": 6 }
+      ]
+    ],
+    "overrides": [],
+    "recommendedModes": ["parkour", "creative"]
+  },
+  {
+    "id": "market_run",
+    "name": "Market Run",
+    "subtitle": "Rooftop sprint",
+    "description": "Chained checkpoint sprint across terraced stalls, ledges, and ladders from south market to upper bell tower.",
+    "generatorId": "MarketTerraces",
+    "defaultSeed": 15,
+    "placeParams": {
+      "size": 32,
+      "density": 0.38,
+      "height": 7,
+      "alleys": 2,
+      "ladders": 10,
+      "stairs": 1.4
+    },
+    "gridWidth": 32,
+    "gridDepth": 34,
+    "heightProfile": "hillside",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Start Arch", "x": 16, "y": 0, "z": 31, "radius": 2.5 },
+      { "id": "cp_1", "kind": "checkpoint", "label": "Terrace 1", "x": 7, "y": 2, "z": 22, "radius": 2 },
+      { "id": "cp_2", "kind": "checkpoint", "label": "Terrace 2", "x": 24, "y": 3, "z": 13, "radius": 2 },
+      { "id": "summit", "kind": "summit", "label": "Upper Bell", "x": 16, "y": 5, "z": 4, "radius": 2.2 }
+    ],
+    "paths": [],
+    "overrides": [],
+    "recommendedModes": ["parkour"]
+  },
+  {
+    "id": "cliff_road",
+    "name": "Cliff Road",
+    "subtitle": "Switchback circuit",
+    "description": "Technical 46×46 m coastal switchback track weaving around terraced clay houses and broad racing corners.",
+    "generatorId": "RoadFirstCity",
+    "defaultSeed": 64,
+    "placeParams": {
+      "size": 46,
+      "density": 0.3,
+      "height": 6,
+      "alleys": 2,
+      "ladders": 5,
+      "towers": 0.12
+    },
+    "gridWidth": 46,
+    "gridDepth": 46,
+    "heightProfile": "flat",
+    "zones": [
+      { "id": "spawn_a", "kind": "spawn_a", "label": "Cliff Start", "x": 6, "y": 0, "z": 39, "radius": 3.5 }
+    ],
+    "paths": [
+      [
+        { "x": 6, "y": 39 },
+        { "x": 39, "y": 39 },
+        { "x": 39, "y": 27 },
+        { "x": 11, "y": 27 },
+        { "x": 11, "y": 16 },
+        { "x": 39, "y": 16 },
+        { "x": 39, "y": 6 },
+        { "x": 6, "y": 6 },
+        { "x": 6, "y": 39 }
+      ]
+    ],
+    "overrides": [],
+    "recommendedModes": ["racing", "escape"]
+  }
+]

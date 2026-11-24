@@ -1,0 +1,30 @@
+{
+  "id": "old_town",
+  "name": "Old Town Ring",
+  "blurb": "Long perimeter circuit around the old town block: two big radius sweepers joined by a flat out run along the southern wall.",
+  "width": 11,
+  "sea_z": -18,
+  "place": "old_town_ring",
+  "points": [
+    [26, 0, 86],
+    [52.21, 0, 86],
+    [75.97, 0, 76.68],
+    [85.99, 0, 53.21],
+    [86, 0, 27],
+    [86, 0, 0.79],
+    [78.03, 0, -23.49],
+    [55.21, 0, -34.92],
+    [29, 0, -35],
+    [2.79, 0, -35],
+    [-20.97, 0, -25.68],
+    [-30.99, 0, -2.21],
+    [-31, 0, 24],
+    [-31, 0, 50.21],
+    [-23.03, 0, 74.49],
+    [-0.21, 0, 85.92]
+  ],
+  "kickers": [
+    [7, 0.5],
+    [12, 0.5]
+  ]
+}

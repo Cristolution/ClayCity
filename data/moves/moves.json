@@ -1,0 +1,122 @@
+[
+  {
+    "id": "front_flip",
+    "name": "Front Flip",
+    "description": "Acrobatic forward vault leap clearing low cover with style.",
+    "kind": "front_flip",
+    "duration": 0.58,
+    "cooldown": 1.1,
+    "forwardImpulse": 7.5,
+    "upImpulse": 6.8,
+    "invulnerable": false,
+    "hotkeyHint": "Z"
+  },
+  {
+    "id": "back_flip",
+    "name": "Back Flip",
+    "description": "Evade backward while keeping eyes on pursuers or incoming fire.",
+    "kind": "back_flip",
+    "duration": 0.56,
+    "cooldown": 1.2,
+    "forwardImpulse": -6.8,
+    "upImpulse": 6.4,
+    "invulnerable": true,
+    "hotkeyHint": "X"
+  },
+  {
+    "id": "slide",
+    "name": "Power Slide",
+    "description": "Low sprint slide ducking beneath gunfire and preserving rooftop momentum.",
+    "kind": "slide",
+    "duration": 0.5,
+    "cooldown": 0.9,
+    "forwardImpulse": 10.5,
+    "upImpulse": 0,
+    "invulnerable": false,
+    "hotkeyHint": "C"
+  },
+  {
+    "id": "roll",
+    "name": "Combat Roll",
+    "description": "Tight directional shoulder roll granting brief evasion frames.",
+    "kind": "roll",
+    "duration": 0.44,
+    "cooldown": 0.85,
+    "forwardImpulse": 8.5,
+    "upImpulse": 1.2,
+    "invulnerable": true,
+    "hotkeyHint": "Z"
+  },
+  {
+    "id": "dive",
+    "name": "Action Dive",
+    "description": "Horizontal lunge into prone slide to cross exposed street gaps.",
+    "kind": "dive",
+    "duration": 0.62,
+    "cooldown": 1.4,
+    "forwardImpulse": 11.2,
+    "upImpulse": 3.4,
+    "invulnerable": false,
+    "hotkeyHint": "X"
+  },
+  {
+    "id": "parkour_vault",
+    "name": "Parkour Vault",
+    "description": "Automatic one-handed mantle over 1 to 2 m ledges without breaking stride.",
+    "kind": "parkour_vault",
+    "duration": 0.34,
+    "cooldown": 0.3,
+    "forwardImpulse": 4.2,
+    "upImpulse": 4.0,
+    "invulnerable": false,
+    "hotkeyHint": "Space"
+  },
+  {
+    "id": "melee_swing",
+    "name": "Melee Swing",
+    "description": "Wide torso-driven blade cleave hitting enemies in front within 2.5 m.",
+    "kind": "melee_swing",
+    "duration": 0.38,
+    "cooldown": 0.5,
+    "forwardImpulse": 3.2,
+    "upImpulse": 0,
+    "invulnerable": false,
+    "hotkeyHint": "LMB"
+  },
+  {
+    "id": "emote_wave",
+    "name": "Salute Wave",
+    "description": "Quick celebratory wave usable at summits or after round wins.",
+    "kind": "emote_wave",
+    "duration": 0.9,
+    "cooldown": 1.0,
+    "forwardImpulse": 0,
+    "upImpulse": 0,
+    "invulnerable": false,
+    "hotkeyHint": "G"
+  },
+  {
+    "id": "double_jump",
+    "name": "Air Double Jump",
+    "description": "Mid-air spring flip giving a second vertical boost to clear tall parapets and rooftops.",
+    "kind": "double_jump",
+    "duration": 0.42,
+    "cooldown": 0.25,
+    "forwardImpulse": 4.8,
+    "upImpulse": 8.4,
+    "invulnerable": false,
+    "hotkeyHint": "Space (Air)"
+  },
+  {
+    "id": "air_dash",
+    "name": "Clay Dash",
+    "description": "Crisp directional burst forward on ground or mid-air to bridge rooftop gaps and evade fire.",
+    "kind": "air_dash",
+    "duration": 0.34,
+    "cooldown": 1.15,
+    "forwardImpulse": 13.5,
+    "upImpulse": 2.4,
+    "invulnerable": true,
+    "hotkeyHint": "G"
+  }
+]
