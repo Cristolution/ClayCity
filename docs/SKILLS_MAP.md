@@ -1,7 +1,7 @@
 # Skills Map — Clay Engine
 
 What skills exist, which ones apply to this project, and in what order to load them
-for the development phase. Written 2026-11-24 against commit `55a3260`.
+for the development phase. Written 2026-11-24 against the current baseline.
 
 ## Project fingerprint
 
