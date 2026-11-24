@@ -1,6 +1,6 @@
 import { clamp } from '../core/math.ts';
 import { tileKey } from '../core/serialization.ts';
-import type { TilePlacement, Vec3 } from '../core/types.ts';
+import type { TileDefinition, TilePlacement, Vec3 } from '../core/types.ts';
 import type { WorldState } from '../core/world.ts';
 
 export interface TileRayHit {
@@ -10,6 +10,23 @@ export interface TileRayHit {
   tile?: TilePlacement;
   placePos?: Vec3;
   normal?: Vec3;
+}
+
+/**
+ * The walkable top of a tile, in world units above the tile's base.
+ *
+ * A roof slab is 0.35 m thick and the road tarmac is only 0.06 m, but both
+ * are declared as `slab` collision. Resolving them to the same height put a
+ * 0.35 m lip on the road: anything standing on the tarmac floated 29 cm
+ * above it, and the RTS base buildings were placed on the wrong level.
+ * The collision height has to match the mesh.
+ */
+function tileTopY(def: TileDefinition, y: number): number {
+  if (def.collision === 'solid') return y + 1;
+  if (def.collision === 'slab') return y + (def.meshKind.startsWith('road') ? 0.06 : 0.35);
+  if (def.collision === 'low_wall') return y + (def.id === 'railing' ? 0.9 : 0.85);
+  if (def.collision === 'arch') return y + 1;
+  return -1;
 }
 
 /**
@@ -48,16 +65,8 @@ export function getSupportYAt(
     const def = world.registry.getTile(t.tileId);
     if (!def) continue;
 
-    let topY = -1;
-    if (def.collision === 'solid') {
-      topY = y + 1;
-    } else if (def.collision === 'slab') {
-      topY = y + 0.35;
-    } else if (def.collision === 'low_wall') {
-      topY = def.id === 'railing' ? y + 0.9 : y + 0.85;
-    } else if (def.collision === 'arch') {
-      topY = y + 1;
-    } else if (def.collision === 'stairs') {
+    let topY = tileTopY(def, y);
+    if (def.collision === 'stairs') {
       topY = y + getStairHeightInCell(fx, fz, t.rotY);
     }
 
@@ -248,16 +257,14 @@ function isTileBlockingAtHeight(
   let topY = gy + 1;
   let bottomY = gy;
 
-  if (def.collision === 'slab') {
-    topY = gy + 0.35;
-  } else if (def.collision === 'low_wall') {
-    topY = def.id === 'railing' ? gy + 0.9 : gy + 0.85;
-  } else if (def.collision === 'stairs') {
-    topY = gy + getStairHeightInCell(localX, localZ, t.rotY);
-  } else if (def.collision === 'arch') {
+  if (def.collision === 'arch') {
     // Arch is passable underneath up to gy + 0.82
     bottomY = gy + 0.82;
     topY = gy + 1.0;
+  } else if (def.collision === 'slab' || def.collision === 'low_wall') {
+    topY = tileTopY(def, gy);
+  } else if (def.collision === 'stairs') {
+    topY = gy + getStairHeightInCell(localX, localZ, t.rotY);
   }
 
   // Does actor vertical span [footY, footY + actorHeight] overlap [bottomY, topY]?
@@ -444,8 +451,11 @@ export function findSafeGroundY(world: WorldState, x: number, z: number): number
     const def = world.registry.getTile(t.tileId);
     if (!def) continue;
     if (def.collision === 'stairs') highest = Math.max(highest, y + getStairHeightInCell(fx, fz, t.rotY));
-    else if (def.collision === 'slab') highest = Math.max(highest, y + 0.35);
-    else if (def.walkableTop) highest = Math.max(highest, y + 1);
+    else {
+      const top = tileTopY(def, y);
+      if (top > 0) highest = Math.max(highest, top);
+      else if (def.walkableTop) highest = Math.max(highest, y + 1);
+    }
   }
   return highest;
 }
