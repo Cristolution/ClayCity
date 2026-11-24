@@ -542,6 +542,11 @@ export interface PoseSelection {
  * active; the renderer cross-fades towards it.
  */
 export function selectPoseName(s: PoseSelection): PoseName {
+  // A scripted traversal is more specific than the generic move id. A
+  // climb-up shares its move id with a vault, so without this the climb
+  // would play the vault pose and the pull-up would never be seen.
+  const scripted = s.movePhase === 'scripted';
+
   // Tricks own the body while they play out.
   switch (s.activeMoveId) {
     case 'front_flip':
@@ -554,12 +559,15 @@ export function selectPoseName(s: PoseSelection): PoseName {
     case 'dive':
       return 'dive';
     case 'parkour_vault':
-      return 'mantle';
+      // The same move id covers both a vault and a climb-up; the scripted
+      // traversal below decides which one this is.
+      if (!scripted) return 'mantle';
+      break;
     default:
       break;
   }
 
-  if (s.movePhase === 'scripted') {
+  if (scripted) {
     switch (s.moveKind) {
       case 'climb_up':
       case 'ladder_top_off':
