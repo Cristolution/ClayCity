@@ -17,3 +17,6 @@ coverage/
 .playwright-mcp/
 *.png
 !public/**/*.png
+
+# Design-tool cache
+.impeccable/
