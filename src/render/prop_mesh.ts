@@ -1,6 +1,38 @@
 import * as THREE from 'three';
 import type { PropState } from '../core/types.ts';
+import {
+  buildArmyCarrier,
+  buildArmyGunTurret,
+  buildArmyMissileTruck,
+  buildArmyRadarVan,
+  buildArmyTank,
+  buildDefenceTower,
+  buildRangeRing,
+  clayBox,
+  clayCylinder,
+  clayParts,
+  claySphere,
+  type ClayParts,
+} from './kit_mesh.ts';
 import { ClayMaterialLibrary } from './materials.ts';
+import { CLAY_SCALE, propSpec } from './prop_catalog.ts';
+
+/**
+ * A prop as the world holds it.
+ *
+ * `propId` names the piece inside the prop catalogue. The world only knows
+ * the broad kinds (a crate, a tower, a building), so the catalogue id is what
+ * says which of the catalogue's pieces the prop actually is. A prop without a
+ * catalogue id is one of the mode's own props and keeps its old look.
+ */
+export interface PropInstance extends PropState {
+  propId?: string;
+}
+
+/** The catalogue piece a prop wears, if any. */
+export function propInstanceId(prop: PropState): string | undefined {
+  return (prop as PropInstance).propId;
+}
 
 function addHealthBar(g: THREE.Group, y: number, width: number, mat: THREE.Material): void {
   const bg = new THREE.Mesh(
@@ -16,11 +48,351 @@ function addHealthBar(g: THREE.Group, y: number, width: number, mat: THREE.Mater
   g.add(fill);
 }
 
+function teamParts(prop: PropState, materials: ClayMaterialLibrary): ClayParts {
+  const isBlue = prop.team === 'blue';
+  const parts = clayParts(materials, prop.team !== 'red');
+  if (!isBlue && prop.team === 'red') {
+    parts.accent = materials.enemyDark;
+  }
+  return parts;
+}
+
+// --- The catalogue pieces ---------------------------------------------------------
+
+function buildCatalogueProp(
+  id: string,
+  prop: PropState,
+  materials: ClayMaterialLibrary,
+): THREE.Group | null {
+  const spec = propSpec(id);
+  if (!spec) return null;
+  const parts = teamParts(prop, materials);
+  const group = new THREE.Group();
+
+  switch (id) {
+    case 'crate':
+      group.add(clayBox(parts, 'Body', 1.2, 1.2, 1.2, 0, 0.6, 0));
+      group.add(clayBox(parts, 'Dark', 1.24, 0.1, 1.24, 0, 0.28, 0));
+      group.add(clayBox(parts, 'Dark', 1.24, 0.1, 1.24, 0, 0.92, 0));
+      break;
+    case 'crate_small':
+      group.add(clayBox(parts, 'Body', 0.7, 0.7, 0.7, 0, 0.35, 0));
+      group.add(clayBox(parts, 'Dark', 0.73, 0.07, 0.73, 0, 0.5, 0));
+      break;
+    case 'barrel': {
+      const drum = clayCylinder(parts, 'Body', 0.3, 0.3, 0.9, 12);
+      drum.position.y = 0.45;
+      group.add(drum);
+      for (const y of [0.26, 0.64]) {
+        const band = clayCylinder(parts, 'Dark', 0.31, 0.31, 0.08, 12);
+        band.position.y = y;
+        group.add(band);
+      }
+      const cap = clayCylinder(parts, 'Trim', 0.16, 0.16, 0.04, 10);
+      cap.position.set(0.12, 0.91, 0);
+      group.add(cap);
+      break;
+    }
+    case 'pallet': {
+      for (let i = 0; i < 3; i++) {
+        group.add(clayBox(parts, 'Body', 1.2, 0.05, 0.28, 0, 0.13, -0.34 + i * 0.34));
+      }
+      for (const z of [-0.42, 0, 0.42]) {
+        group.add(clayBox(parts, 'Trim', 1.2, 0.06, 0.1, 0, 0.04, z));
+      }
+      break;
+    }
+    case 'pipe_stack': {
+      for (let i = 0; i < 3; i++) {
+        const pipe = clayCylinder(parts, 'Trim', 0.13, 0.13, 2.4, 10);
+        pipe.rotation.z = Math.PI / 2;
+        pipe.position.set(0, 0.2 + (i === 1 ? 0.22 : 0), -0.16 + i * 0.16);
+        group.add(pipe);
+      }
+      group.add(clayBox(parts, 'Dark', 0.12, 0.2, 0.7, -0.9, 0.1, 0));
+      group.add(clayBox(parts, 'Dark', 0.12, 0.2, 0.7, 0.9, 0.1, 0));
+      break;
+    }
+    case 'sandbags': {
+      for (let row = 0; row < 3; row++) {
+        const count = 3 - (row % 2);
+        for (let i = 0; i < count; i++) {
+          const bag = clayBox(
+            parts,
+            'Body',
+            0.5,
+            0.22,
+            0.36,
+            -0.5 + i * 0.5 + (row % 2) * 0.25,
+            0.12 + row * 0.22,
+            0,
+          );
+          bag.rotation.y = (i % 2 === 0 ? 1 : -1) * 0.05;
+          group.add(bag);
+        }
+      }
+      break;
+    }
+    case 'toolbox': {
+      group.add(clayBox(parts, 'Body', 1.2, 0.6, 0.6, 0, 0.3, 0));
+      group.add(clayBox(parts, 'Accent', 1.22, 0.12, 0.62, 0, 0.66, 0));
+      group.add(clayBox(parts, 'Trim', 0.3, 0.06, 0.06, 0, 0.74, 0));
+      for (const sx of [-0.5, 0.5]) {
+        group.add(clayBox(parts, 'Dark', 0.08, 0.36, 0.08, sx, 0.18, 0.24));
+      }
+      break;
+    }
+    case 'cone': {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.75, 10), parts.body);
+      cone.name = 'Body';
+      cone.position.y = 0.375;
+      cone.castShadow = true;
+      group.add(cone);
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.19, 0.14, 10), parts.accent);
+      band.name = 'Accent';
+      band.position.y = 0.42;
+      group.add(band);
+      group.add(clayBox(parts, 'Dark', 0.46, 0.05, 0.46, 0, 0.025, 0));
+      break;
+    }
+    case 'bollard': {
+      const post = clayCylinder(parts, 'Body', 0.14, 0.14, 0.9, 10);
+      post.position.y = 0.45;
+      group.add(post);
+      const cap = claySphere(parts, 'Accent', 0.15);
+      cap.position.y = 0.9;
+      group.add(cap);
+      break;
+    }
+    case 'signpost': {
+      const pole = clayCylinder(parts, 'Body', 0.09, 0.11, 2.6, 8);
+      pole.position.y = 1.3;
+      group.add(pole);
+      const board = clayBox(parts, 'Accent', 0.06, 0.5, 0.9, 0, 2.35, 0.2);
+      group.add(board);
+      group.add(clayBox(parts, 'Dark', 0.1, 0.1, 0.1, 0, 2.1, 0.2));
+      break;
+    }
+    case 'lamp': {
+      const pole = clayCylinder(parts, 'Body', 0.1, 0.14, 4.6, 8);
+      pole.position.y = 2.3;
+      group.add(pole);
+      const arm = clayBox(parts, 'Body', 0.12, 0.12, 0.9, 0, 4.6, 0.42);
+      arm.rotation.x = -0.2;
+      group.add(arm);
+      const head = clayBox(parts, 'Dark', 0.34, 0.18, 0.6, 0, 4.44, 0.86);
+      group.add(head);
+      const lampGlass = clayBox(parts, 'Accent', 0.3, 0.08, 0.5, 0, 4.34, 0.86);
+      group.add(lampGlass);
+      group.add(clayBox(parts, 'Dark', 0.4, 0.12, 0.4, 0, 0.06, 0));
+      break;
+    }
+    case 'fence': {
+      for (const sx of [-0.95, 0.95]) {
+        group.add(clayBox(parts, 'Body', 0.12, 1.4, 0.12, sx, 0.7, 0));
+      }
+      group.add(clayBox(parts, 'Body', 2.0, 0.12, 0.1, 0, 1.34, 0));
+      group.add(clayBox(parts, 'Body', 2.0, 0.12, 0.1, 0, 0.2, 0));
+      for (let i = 0; i < 5; i++) {
+        group.add(clayBox(parts, 'Body', 0.12, 1.2, 0.08, -0.8 + i * 0.4, 0.7, 0));
+      }
+      break;
+    }
+    case 'barrier': {
+      group.add(clayBox(parts, 'Body', 2.4, 0.78, 0.5, 0, 0.39, 0));
+      group.add(clayBox(parts, 'Body', 2.4, 0.12, 0.62, 0, 0.84, 0));
+      group.add(clayBox(parts, 'Accent', 0.5, 0.5, 0.06, -0.5, 0.5, 0.27));
+      group.add(clayBox(parts, 'Accent', 0.5, 0.5, 0.06, 0.5, 0.5, 0.27));
+      break;
+    }
+    case 'road_plate': {
+      group.add(clayBox(parts, 'Dark', 2.0, 0.08, 1.5, 0, 0.05, 0));
+      for (let i = 0; i < 5; i++) {
+        group.add(clayBox(parts, 'Trim', 1.9, 0.02, 0.1, 0, 0.09, -0.6 + i * 0.3));
+      }
+      break;
+    }
+    case 'kerb': {
+      group.add(clayBox(parts, 'Body', 1.0, 0.3, 0.4, 0, 0.15, 0));
+      group.add(clayBox(parts, 'Trim', 1.0, 0.05, 0.14, 0, 0.31, 0));
+      break;
+    }
+    case 'bench': {
+      group.add(clayBox(parts, 'Body', 1.8, 0.1, 0.6, 0, 0.45, 0));
+      group.add(clayBox(parts, 'Body', 1.8, 0.42, 0.1, 0, 0.7, -0.26));
+      for (const sx of [-0.75, 0.75]) {
+        group.add(clayBox(parts, 'Dark', 0.1, 0.45, 0.5, sx, 0.22, 0));
+      }
+      break;
+    }
+    case 'vent': {
+      group.add(clayBox(parts, 'Body', 1.0, 0.62, 1.0, 0, 0.31, 0));
+      group.add(clayBox(parts, 'Dark', 1.1, 0.18, 1.1, 0, 0.7, 0));
+      group.add(clayBox(parts, 'Trim', 0.6, 0.1, 0.6, 0, 0.83, 0));
+      break;
+    }
+    case 'chimney': {
+      group.add(clayBox(parts, 'Body', 0.9, 2.1, 0.9, 0, 1.05, 0));
+      group.add(clayBox(parts, 'Trim', 1.0, 0.12, 1.0, 0, 2.1, 0));
+      const pot = clayCylinder(parts, 'Dark', 0.24, 0.2, 0.42, 10);
+      pot.position.y = 2.36;
+      group.add(pot);
+      break;
+    }
+    case 'water_tank': {
+      for (const sx of [-0.6, 0.6]) {
+        for (const sz of [-0.6, 0.6]) {
+          group.add(clayBox(parts, 'Trim', 0.1, 1.2, 0.1, sx, 0.6, sz));
+        }
+      }
+      const tank = clayCylinder(parts, 'Body', 0.8, 0.8, 1.2, 12);
+      tank.position.y = 1.8;
+      group.add(tank);
+      const lid = clayCylinder(parts, 'Dark', 0.82, 0.82, 0.1, 12);
+      lid.position.y = 2.45;
+      group.add(lid);
+      break;
+    }
+    case 'aerial': {
+      const mast = clayCylinder(parts, 'Trim', 0.05, 0.07, 3.0, 6);
+      mast.position.y = 1.5;
+      group.add(mast);
+      for (let i = 0; i < 4; i++) {
+        const bar = clayBox(parts, 'Trim', 0.5 - i * 0.08, 0.03, 0.03, 0, 1.4 + i * 0.45, 0);
+        group.add(bar);
+      }
+      group.add(clayBox(parts, 'Dark', 0.3, 0.1, 0.3, 0, 0.05, 0));
+      break;
+    }
+    case 'tree': {
+      const trunk = clayCylinder(parts, 'Trim', 0.22, 0.3, 2.4, 8);
+      trunk.position.y = 1.2;
+      group.add(trunk);
+      group.add(clayBox(parts, 'Body', 2.2, 1.2, 2.0, 0, 3.0, 0));
+      group.add(clayBox(parts, 'Body', 1.6, 1.0, 1.5, 0.4, 3.9, 0.2));
+      group.add(clayBox(parts, 'Body', 1.3, 0.9, 1.2, -0.4, 4.4, -0.2));
+      break;
+    }
+    case 'bush': {
+      for (const [x, y, z, r] of [
+        [0, 0.42, 0, 0.5],
+        [0.42, 0.34, 0.18, 0.38],
+        [-0.32, 0.3, -0.24, 0.34],
+      ] as const) {
+        const bush = claySphere(parts, 'Body', r);
+        bush.position.set(x, y, z);
+        bush.scale.set(1, 0.85, 1);
+        group.add(bush);
+      }
+      break;
+    }
+    case 'boulder': {
+      const rock = claySphere(parts, 'Body', 0.72);
+      rock.position.y = 0.52;
+      rock.scale.set(1.05, 0.78, 0.9);
+      group.add(rock);
+      const chip = claySphere(parts, 'Body', 0.3);
+      chip.position.set(0.5, 0.18, 0.3);
+      group.add(chip);
+      break;
+    }
+    case 'tyres': {
+      for (let i = 0; i < 3; i++) {
+        const tyre = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.12, 8, 16), parts.dark);
+        tyre.name = 'Dark';
+        tyre.rotation.x = Math.PI / 2;
+        tyre.position.y = 0.16 + i * 0.22;
+        tyre.castShadow = true;
+        group.add(tyre);
+      }
+      break;
+    }
+    case 'rubble': {
+      const chunks: [number, number, number, number, number][] = [
+        [0, 0.18, 0, 0.5, 0.3],
+        [0.42, 0.14, 0.3, 0.36, 0.5],
+        [-0.38, 0.12, -0.26, 0.4, 0.7],
+        [0.1, 0.42, -0.2, 0.3, 1.1],
+      ];
+      for (const [x, y, z, size, rot] of chunks) {
+        const chunk = clayBox(parts, 'Body', size, size * 0.7, size * 0.8, x, y, z);
+        chunk.rotation.set(0.2, rot, 0.15);
+        group.add(chunk);
+      }
+      break;
+    }
+    case 'broken_wall': {
+      group.add(clayBox(parts, 'Body', 3.0, 1.9, 0.4, 0, 0.95, 0));
+      group.add(clayBox(parts, 'Dark', 0.8, 1.2, 0.42, 0.6, 1.3, 0));
+      group.add(clayBox(parts, 'Body', 0.7, 0.6, 0.42, 1.1, 1.6, 0));
+      group.add(clayBox(parts, 'Trim', 3.0, 0.12, 0.5, 0, 1.9, 0));
+      break;
+    }
+
+    // --- The clay military kit -------------------------------------------------
+    case 'army_tank':
+    case 'army_carrier':
+    case 'army_missile_truck':
+    case 'army_radar_van':
+    case 'army_turret': {
+      const piece =
+        id === 'army_tank'
+          ? buildArmyTank(parts)
+          : id === 'army_carrier'
+            ? buildArmyCarrier(parts)
+            : id === 'army_missile_truck'
+              ? buildArmyMissileTruck(parts)
+              : id === 'army_radar_van'
+                ? buildArmyRadarVan(parts)
+                : buildArmyGunTurret(parts);
+      piece.root.scale.setScalar(CLAY_SCALE);
+      group.add(piece.root);
+      if (piece.turning) {
+        piece.turning.name = 'turret';
+      }
+      break;
+    }
+
+    // --- The defence towers ----------------------------------------------------
+    case 'tower_gun':
+    case 'tower_arc':
+    case 'tower_mortar': {
+      const kind = id === 'tower_gun' ? 'gun' : id === 'tower_arc' ? 'arc' : 'mortar';
+      const piece = buildDefenceTower(
+        parts,
+        kind,
+        spec.range ?? 10,
+        materials.accent.color,
+      );
+      group.add(piece.root);
+      if (piece.turning) {
+        piece.turning.name = 'turretHead';
+      }
+      break;
+    }
+
+    default:
+      return null;
+  }
+
+  return group;
+}
+
+// --- The mode's own props ---------------------------------------------------------
+
 export function buildPropMesh(prop: PropState, materials: ClayMaterialLibrary): THREE.Group {
   const g = new THREE.Group();
   const isBlue = prop.team === 'blue';
   const teamMat = isBlue ? materials.accent : materials.enemyDark;
   const glowMat = isBlue ? materials.accentEmissive : materials.crateOrange;
+
+  const catalogue = buildCatalogueProp(propInstanceId(prop) ?? '', prop, materials);
+  if (catalogue) {
+    g.add(catalogue);
+    g.position.set(prop.position.x, prop.position.y, prop.position.z);
+    g.rotation.y = prop.yaw ?? 0;
+    return g;
+  }
 
   if (prop.kind === 'crate' || prop.kind === 'resource') {
     const box = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.58, 0.68), materials.crateOrange);
@@ -48,22 +420,35 @@ export function buildPropMesh(prop: PropState, materials: ClayMaterialLibrary): 
     ring.position.y = 0.12;
     g.add(ring);
   } else if (prop.kind === 'tower') {
+    // The tower defence turret: a plinth, a turning head and a muzzle.
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 0.65, 8), materials.clayPrimary);
     base.position.y = 0.325;
     base.castShadow = true;
     g.add(base);
 
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.32, 0.52), materials.accent);
+    const head = new THREE.Group();
+    head.name = 'turretHead';
     head.position.y = 0.82;
-    head.castShadow = true;
-    g.add(head);
+
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.32, 0.52), teamMat);
+    housing.castShadow = true;
+    head.add(housing);
 
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.55, 6), materials.recessDark);
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.82, 0.42);
-    g.add(barrel);
+    barrel.position.set(0, 0, 0.42);
+    head.add(barrel);
+
+    const muzzle = new THREE.Object3D();
+    muzzle.name = 'muzzle';
+    muzzle.position.set(0, 0, 0.72);
+    head.add(muzzle);
+
+    g.add(head);
+    g.add(buildRangeRing(10, materials.accent.color));
   } else if (prop.kind === 'hq') {
-    // C&C Generals Command Center: reinforced slab, command tower, spinning radar dish & beacon
+    // The command centre: a reinforced slab, a command tower, a spinning radar
+    // dish and a beacon.
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.5, 3.8), materials.claySecondary);
     plinth.position.y = 0.25;
     plinth.castShadow = true;
@@ -102,7 +487,7 @@ export function buildPropMesh(prop: PropState, materials: ClayMaterialLibrary): 
 
     addHealthBar(g, 3.45, 2.8, glowMat);
   } else if (prop.kind === 'supply_center') {
-    // C&C Generals Supply Center: open truck bay awning + resource crate stacks
+    // The supply centre: an open truck bay awning and resource crate stacks.
     const pad = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.22, 2.8), materials.claySecondary);
     pad.position.y = 0.11;
     pad.receiveShadow = true;
@@ -124,7 +509,7 @@ export function buildPropMesh(prop: PropState, materials: ClayMaterialLibrary): 
 
     addHealthBar(g, 2.3, 2.2, glowMat);
   } else if (prop.kind === 'barracks') {
-    // C&C Generals Barracks: arched garrison hall with twin watch pillars
+    // The barracks: an arched garrison hall with twin watch pillars.
     const pad = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.25, 2.6), materials.claySecondary);
     pad.position.y = 0.125;
     pad.receiveShadow = true;
@@ -143,9 +528,19 @@ export function buildPropMesh(prop: PropState, materials: ClayMaterialLibrary): 
     door.position.set(0, 0.64, 0.98);
     g.add(door);
 
+    for (const sx of [-1.02, 1.02]) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.7, 0.3), materials.clayTrim);
+      pillar.position.set(sx, 0.85, 0.95);
+      pillar.castShadow = true;
+      g.add(pillar);
+      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.24), materials.accentEmissive);
+      lamp.position.set(sx, 1.78, 0.95);
+      g.add(lamp);
+    }
+
     addHealthBar(g, 2.35, 2.1, glowMat);
   } else if (prop.kind === 'war_factory') {
-    // C&C Generals War Factory: wide vehicle hangar bay, gantry arch & smokestacks
+    // The war factory: a wide vehicle hangar bay, a gantry arch and smokestacks.
     const apron = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.24, 3.6), materials.claySecondary);
     apron.position.y = 0.12;
     apron.receiveShadow = true;
@@ -183,10 +578,19 @@ export function buildPropMesh(prop: PropState, materials: ClayMaterialLibrary): 
 
     addHealthBar(g, 3.35, 2.6, glowMat);
   } else if (prop.kind === 'turret') {
+    // The RTS gun turret: a sandbagged base and a head that turns on its own.
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.86, 0.85, 8), materials.claySecondary);
     base.position.y = 0.425;
     base.castShadow = true;
     g.add(base);
+
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const bag = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.2, 0.26), materials.recessDark);
+      bag.position.set(Math.cos(a) * 0.62, 0.86, Math.sin(a) * 0.62);
+      bag.rotation.y = -a;
+      g.add(bag);
+    }
 
     const turretHead = new THREE.Group();
     turretHead.name = 'turretHead';
@@ -196,12 +600,22 @@ export function buildPropMesh(prop: PropState, materials: ClayMaterialLibrary): 
     housing.castShadow = true;
     turretHead.add(housing);
 
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.1, 0.6), teamMat);
+    band.position.y = 0.16;
+    turretHead.add(band);
+
     for (const bx of [-0.16, 0.16]) {
       const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.88, 6), materials.recessDark);
       barrel.rotation.x = Math.PI / 2;
       barrel.position.set(bx, 0, 0.65);
       turretHead.add(barrel);
     }
+
+    const muzzle = new THREE.Object3D();
+    muzzle.name = 'muzzle';
+    muzzle.position.set(0, 0, 1.1);
+    turretHead.add(muzzle);
+
     g.add(turretHead);
     addHealthBar(g, 1.85, 1.3, glowMat);
   } else if (prop.kind === 'bomb_planted') {

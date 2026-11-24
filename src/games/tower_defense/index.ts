@@ -47,7 +47,11 @@ export class TowerDefenseGameMode implements GameMode {
     this.spawnPos = { x: eZone.x + 0.5, y: ctx.findSafeGroundY(eZone.x, eZone.z), z: eZone.z + 0.5 };
     this.basePos = { x: bZone.x + 0.5, y: ctx.findSafeGroundY(bZone.x, bZone.z), z: bZone.z + 0.5 };
 
-    const rawPath = ctx.world.paths[0] ?? [
+    // A drawn path is the creep lane; otherwise the place's own path is used.
+    const drawnLane = ctx.world.customPath;
+    const rawPath = drawnLane && drawnLane.length >= 2
+      ? drawnLane.map((p) => ({ x: p.x, y: p.z }))
+      : ctx.world.paths[0] ?? [
       { x: eZone.x, y: eZone.z },
       { x: bZone.x, y: bZone.z },
     ];

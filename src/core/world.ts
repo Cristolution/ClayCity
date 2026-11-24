@@ -54,9 +54,22 @@ export class WorldState {
   /** Bumped whenever `roadRibbons` changes, so the renderer knows to rebuild. */
   roadVersion = 0;
 
+  /**
+   * A path the player drew, in world coordinates.
+   *
+   * The racing mode turns it into a circuit and the tower defense mode turns
+   * it into the creep lane, so the drawn line is the thing both modes play on
+   * rather than a decoration.
+   */
+  customPath: Vec3[] | null = null;
+
   setRoadRibbons(ribbons: { points: Vec3[]; width: number }[]): void {
     this.roadRibbons = ribbons;
     this.roadVersion += 1;
+  }
+
+  setCustomPath(path: Vec3[] | null): void {
+    this.customPath = path && path.length >= 2 ? path : null;
   }
 
   elapsedTime = 0;

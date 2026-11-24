@@ -1,63 +1,375 @@
 import * as THREE from 'three';
 import type { GearDefinition, Vec3 } from '../core/types.ts';
+import { clayParts, type ClayParts } from './kit_mesh.ts';
 import { ClayMaterialLibrary } from './materials.ts';
 
-export function buildGearMesh(gear: GearDefinition, materials: ClayMaterialLibrary): THREE.Group {
+/**
+ * The weapon meshes.
+ *
+ * Every gun is built from boxes and cylinders, flat shaded, with no textures
+ * and no UVs, and every gun has its **origin at the grip** - the point the
+ * right hand holds - with the barrel running forward along +Z. The parts are
+ * named after the clay material they wear: `Body`, `Accent`, `Dark`, `Trim`
+ * and `Barrel`.
+ *
+ * The silhouettes are the point: a shotgun is fat and short with a ribbed
+ * forend, a sniper is long with a fat objective bell and a bipod, an SMG is
+ * stubby with a straight magazine and a folding stock, a railgun is a pair of
+ * rails with a coil stack down the middle.
+ */
+
+function mat(parts: ClayParts, name: 'Body' | 'Accent' | 'Dark' | 'Trim' | 'Barrel'): THREE.Material {
+  switch (name) {
+    case 'Accent':
+      return parts.accent;
+    case 'Dark':
+      return parts.dark;
+    case 'Trim':
+      return parts.trim;
+    case 'Barrel':
+      return parts.barrel;
+    default:
+      return parts.body;
+  }
+}
+
+function box(
+  parts: ClayParts,
+  name: 'Body' | 'Accent' | 'Dark' | 'Trim' | 'Barrel',
+  w: number,
+  h: number,
+  d: number,
+  x = 0,
+  y = 0,
+  z = 0,
+): THREE.Mesh {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(parts, name));
+  mesh.name = name;
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  return mesh;
+}
+
+function tube(
+  parts: ClayParts,
+  name: 'Body' | 'Accent' | 'Dark' | 'Trim' | 'Barrel',
+  radius: number,
+  length: number,
+  segments = 8,
+): THREE.Mesh {
+  const mesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius, radius, length, segments),
+    mat(parts, name),
+  );
+  mesh.name = name;
+  mesh.rotation.x = Math.PI / 2;
+  mesh.castShadow = true;
+  return mesh;
+}
+
+/** A tube that runs along Z, placed at a point in the gun's own space. */
+function tubeAt(
+  parts: ClayParts,
+  name: 'Body' | 'Accent' | 'Dark' | 'Trim' | 'Barrel',
+  radius: number,
+  length: number,
+  x: number,
+  y: number,
+  z: number,
+  segments = 8,
+): THREE.Mesh {
+  const mesh = tube(parts, name, radius, length, segments);
+  mesh.position.set(x, y, z);
+  return mesh;
+}
+
+function cone(
+  parts: ClayParts,
+  name: 'Body' | 'Accent' | 'Dark' | 'Trim' | 'Barrel',
+  radius: number,
+  length: number,
+  segments = 8,
+): THREE.Mesh {
+  const mesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius, radius * 0.6, length, segments),
+    mat(parts, name),
+  );
+  mesh.name = name;
+  mesh.rotation.x = Math.PI / 2;
+  mesh.castShadow = true;
+  return mesh;
+}
+
+/** A raked pistol grip: the piece the hand actually holds. */
+function grip(
+  parts: ClayParts,
+  length = 0.16,
+  width = 0.05,
+  depth = 0.07,
+  rake = 0.22,
+  z = 0.02,
+): THREE.Mesh {
+  const mesh = box(parts, 'Dark', width, length, depth, 0, -length * 0.5 + 0.01, z);
+  mesh.rotation.x = rake;
+  return mesh;
+}
+
+/** The trigger and its guard. */
+function trigger(parts: ClayParts, z = 0.09): THREE.Mesh[] {
+  const blade = box(parts, 'Dark', 0.012, 0.04, 0.014, 0, -0.03, z);
+  const guard = box(parts, 'Trim', 0.014, 0.012, 0.07, 0, -0.062, z - 0.01);
+  return [blade, guard];
+}
+
+/**
+ * The gun the given weapon wears.
+ *
+ * Every gun shares the same recipe - a receiver, a barrel, a grip, a stock and
+ * the extras the weapon calls for - so the silhouettes stay related and the
+ * differences stay readable.
+ */
+function buildGun(gearId: string, parts: ClayParts): THREE.Group {
   const g = new THREE.Group();
-  const bodyMat = materials.enemyDark;
-  const trimMat = materials.metalWire;
+
+  switch (gearId) {
+    case 'pistol': {
+      g.add(box(parts, 'Body', 0.05, 0.09, 0.26, 0, 0.05, 0.11));
+      g.add(box(parts, 'Body', 0.044, 0.05, 0.24, 0, -0.005, 0.11));
+      g.add(box(parts, 'Accent', 0.052, 0.016, 0.2, 0, 0.075, 0.12));
+      g.add(box(parts, 'Dark', 0.03, 0.05, 0.02, 0, 0.115, 0.235));
+      g.add(box(parts, 'Dark', 0.03, 0.04, 0.02, 0, 0.115, -0.005));
+      g.add(grip(parts, 0.15, 0.048, 0.07, 0.2, 0.03));
+      g.add(...trigger(parts, 0.05));
+      break;
+    }
+
+    case 'rifle':
+    case 'ak_rifle': {
+      g.add(box(parts, 'Body', 0.06, 0.11, 0.36, 0, 0.05, 0.2));
+      g.add(box(parts, 'Accent', 0.064, 0.028, 0.14, 0, 0.09, 0.22));
+      g.add(tubeAt(parts, 'Barrel', 0.016, 0.5, 0, 0.05, 0.62));
+      g.add(tubeAt(parts, 'Dark', 0.026, 0.1, 0, 0.05, 0.4));
+      // The handguard: the piece the support hand wraps.
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.26, 0, 0.05, 0.5));
+      g.add(box(parts, 'Dark', 0.07, 0.06, 0.2, 0, 0.015, 0.5));
+      g.add(box(parts, 'Trim', 0.024, 0.05, 0.03, 0, 0.11, 0.62));
+      const mag = box(parts, 'Accent', 0.038, 0.19, 0.075, 0, -0.09, 0.24);
+      mag.rotation.x = -0.32;
+      g.add(mag);
+      g.add(grip(parts, 0.17, 0.05, 0.07, 0.24, 0.04));
+      g.add(...trigger(parts, 0.11));
+      g.add(box(parts, 'Body', 0.05, 0.09, 0.26, 0, 0.04, -0.06));
+      g.add(box(parts, 'Dark', 0.055, 0.13, 0.05, 0, 0.0, -0.17));
+      break;
+    }
+
+    case 'smg': {
+      g.add(box(parts, 'Body', 0.062, 0.12, 0.26, 0, 0.05, 0.14));
+      g.add(box(parts, 'Accent', 0.066, 0.03, 0.1, 0, 0.09, 0.16));
+      g.add(tubeAt(parts, 'Barrel', 0.014, 0.2, 0, 0.05, 0.36));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.16, 0, 0.05, 0.32));
+      g.add(box(parts, 'Dark', 0.022, 0.06, 0.024, 0, 0.12, 0.25));
+      const mag = box(parts, 'Accent', 0.036, 0.26, 0.06, 0, -0.12, 0.15);
+      mag.rotation.x = -0.08;
+      g.add(mag);
+      g.add(grip(parts, 0.15, 0.05, 0.065, 0.2, 0.03));
+      g.add(...trigger(parts, 0.06));
+      // A folding stock: two thin rails and a pad.
+      for (const sx of [-0.026, 0.026]) {
+        g.add(box(parts, 'Trim', 0.012, 0.03, 0.24, sx, 0.08, -0.12));
+      }
+      g.add(box(parts, 'Dark', 0.07, 0.06, 0.03, 0, 0.08, -0.24));
+      break;
+    }
+
+    case 'burst': {
+      g.add(box(parts, 'Body', 0.06, 0.12, 0.32, 0, 0.05, 0.18));
+      g.add(box(parts, 'Accent', 0.064, 0.03, 0.12, 0, 0.09, 0.2));
+      g.add(tubeAt(parts, 'Barrel', 0.017, 0.42, 0, 0.05, 0.55));
+      g.add(box(parts, 'Dark', 0.052, 0.052, 0.22, 0, 0.05, 0.44));
+      // The burst housing: a three round drum on the side.
+      const drum = tube(parts, 'Accent', 0.075, 0.05, 12);
+      drum.rotation.set(Math.PI / 2, 0, 0);
+      drum.position.set(0.06, 0.02, 0.14);
+      g.add(drum);
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.2, 0, 0.05, 0.4));
+      const mag = box(parts, 'Dark', 0.036, 0.17, 0.07, 0, -0.08, 0.22);
+      mag.rotation.x = -0.26;
+      g.add(mag);
+      g.add(grip(parts, 0.17, 0.05, 0.07, 0.24, 0.04));
+      g.add(...trigger(parts, 0.1));
+      g.add(box(parts, 'Body', 0.05, 0.1, 0.28, 0, 0.04, -0.08));
+      g.add(box(parts, 'Trim', 0.024, 0.05, 0.03, 0, 0.12, 0.5));
+      break;
+    }
+
+    case 'marksman': {
+      g.add(box(parts, 'Body', 0.06, 0.11, 0.4, 0, 0.05, 0.22));
+      g.add(box(parts, 'Accent', 0.064, 0.026, 0.16, 0, 0.09, 0.24));
+      g.add(tubeAt(parts, 'Barrel', 0.015, 0.56, 0, 0.05, 0.68));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.3, 0, 0.05, 0.58));
+      const scope = tube(parts, 'Trim', 0.032, 0.3, 10);
+      scope.position.set(0, 0.15, 0.24);
+      g.add(scope);
+      g.add(tubeAt(parts, 'Dark', 0.042, 0.06, 0, 0.15, 0.38, 10));
+      for (const sz of [0.12, 0.36]) {
+        g.add(box(parts, 'Dark', 0.03, 0.05, 0.03, 0, 0.11, sz));
+      }
+      const mag = box(parts, 'Accent', 0.036, 0.15, 0.07, 0, -0.07, 0.24);
+      mag.rotation.x = -0.2;
+      g.add(mag);
+      g.add(grip(parts, 0.17, 0.05, 0.07, 0.24, 0.04));
+      g.add(...trigger(parts, 0.12));
+      g.add(box(parts, 'Body', 0.05, 0.11, 0.3, 0, 0.05, -0.1));
+      g.add(box(parts, 'Body', 0.05, 0.05, 0.14, 0, 0.11, -0.14));
+      break;
+    }
+
+    case 'shotgun': {
+      g.add(box(parts, 'Body', 0.062, 0.1, 0.3, 0, 0.05, 0.16));
+      g.add(tubeAt(parts, 'Barrel', 0.024, 0.46, 0, 0.05, 0.52));
+      // The tube magazine under the barrel.
+      g.add(tubeAt(parts, 'Dark', 0.018, 0.4, 0, 0.01, 0.48));
+      // The ribbed forend the support hand wraps.
+      const forend = box(parts, 'Dark', 0.07, 0.06, 0.22, 0, 0.005, 0.46);
+      g.add(forend);
+      for (let i = 0; i < 4; i++) {
+        g.add(box(parts, 'Trim', 0.074, 0.008, 0.014, 0, 0.032, 0.39 + i * 0.045));
+      }
+      g.add(box(parts, 'Accent', 0.066, 0.02, 0.08, 0, 0.095, 0.18));
+      g.add(grip(parts, 0.17, 0.05, 0.07, 0.26, 0.04));
+      g.add(...trigger(parts, 0.1));
+      g.add(box(parts, 'Body', 0.055, 0.1, 0.3, 0, 0.04, -0.1));
+      g.add(box(parts, 'Dark', 0.06, 0.14, 0.05, 0, -0.01, -0.23));
+      break;
+    }
+
+    case 'sniper': {
+      g.add(box(parts, 'Body', 0.058, 0.1, 0.44, 0, 0.04, 0.24));
+      g.add(box(parts, 'Accent', 0.062, 0.024, 0.18, 0, 0.08, 0.26));
+      g.add(tubeAt(parts, 'Barrel', 0.014, 0.78, 0, 0.04, 0.82));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.4, 0, 0.04, 0.62));
+      // The scope: a long tube with a fat objective bell.
+      const scope = tube(parts, 'Trim', 0.034, 0.42, 12);
+      scope.position.set(0, 0.15, 0.26);
+      g.add(scope);
+      const bell = cone(parts, 'Dark', 0.052, 0.12, 12);
+      bell.position.set(0, 0.15, 0.5);
+      g.add(bell);
+      for (const sz of [0.1, 0.42]) {
+        g.add(box(parts, 'Dark', 0.03, 0.05, 0.03, 0, 0.1, sz));
+      }
+      // The bolt handle.
+      g.add(box(parts, 'Trim', 0.09, 0.016, 0.016, 0.06, 0.07, 0.1));
+      const mag = box(parts, 'Accent', 0.034, 0.13, 0.06, 0, -0.07, 0.24);
+      mag.rotation.x = -0.16;
+      g.add(mag);
+      g.add(grip(parts, 0.17, 0.05, 0.07, 0.24, 0.04));
+      g.add(...trigger(parts, 0.12));
+      g.add(box(parts, 'Body', 0.05, 0.11, 0.32, 0, 0.03, -0.12));
+      g.add(box(parts, 'Body', 0.05, 0.06, 0.16, 0, 0.1, -0.18));
+      // The bipod.
+      for (const sx of [-0.05, 0.05]) {
+        const leg = box(parts, 'Trim', 0.014, 0.24, 0.014, sx, -0.11, 0.72);
+        leg.rotation.z = sx > 0 ? 0.24 : -0.24;
+        g.add(leg);
+      }
+      break;
+    }
+
+    case 'railgun': {
+      g.add(box(parts, 'Body', 0.07, 0.12, 0.42, 0, 0.05, 0.22));
+      g.add(box(parts, 'Accent', 0.074, 0.03, 0.2, 0, 0.09, 0.24));
+      // Two rails with a coil stack between them.
+      for (const sx of [-0.026, 0.026]) {
+        g.add(box(parts, 'Barrel', 0.016, 0.04, 0.72, sx, 0.06, 0.7));
+      }
+      for (let i = 0; i < 5; i++) {
+        g.add(box(parts, 'Accent', 0.07, 0.06, 0.03, 0, 0.06, 0.44 + i * 0.13));
+      }
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.24, 0, 0.05, 0.5));
+      // The charge cell.
+      const cell = tube(parts, 'Accent', 0.038, 0.16, 10);
+      cell.position.set(0, -0.02, 0.3);
+      g.add(cell);
+      g.add(grip(parts, 0.18, 0.055, 0.075, 0.22, 0.04));
+      g.add(...trigger(parts, 0.12));
+      g.add(box(parts, 'Body', 0.055, 0.11, 0.3, 0, 0.04, -0.1));
+      g.add(box(parts, 'Dark', 0.07, 0.16, 0.06, 0, -0.01, -0.24));
+      g.add(box(parts, 'Trim', 0.03, 0.05, 0.03, 0, 0.13, 0.62));
+      break;
+    }
+
+    case 'launcher': {
+      // A wide tube with a stubby barrel and a fat grip.
+      const tubeBody = tube(parts, 'Body', 0.075, 0.44, 12);
+      tubeBody.position.set(0, 0.06, 0.3);
+      g.add(tubeBody);
+      const mouth = tube(parts, 'Dark', 0.082, 0.06, 12);
+      mouth.position.set(0, 0.06, 0.53);
+      g.add(mouth);
+      const band = tube(parts, 'Accent', 0.088, 0.05, 12);
+      band.position.set(0, 0.06, 0.2);
+      g.add(band);
+      g.add(tubeAt(parts, 'Barrel', 0.03, 0.14, 0, 0.06, 0.6, 10));
+      g.add(box(parts, 'Body', 0.06, 0.09, 0.16, 0, 0.05, 0.06));
+      g.add(grip(parts, 0.19, 0.06, 0.08, 0.2, 0.02));
+      g.add(...trigger(parts, 0.09));
+      g.add(box(parts, 'Trim', 0.02, 0.06, 0.03, 0, 0.15, 0.12));
+      g.add(box(parts, 'Dark', 0.05, 0.12, 0.05, 0, -0.02, -0.06));
+      break;
+    }
+
+    default: {
+      g.add(box(parts, 'Body', 0.06, 0.1, 0.34, 0, 0.05, 0.18));
+      g.add(tubeAt(parts, 'Barrel', 0.016, 0.4, 0, 0.05, 0.52));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.24, 0, 0.05, 0.46));
+      g.add(grip(parts, 0.16, 0.05, 0.07, 0.24, 0.04));
+      g.add(...trigger(parts, 0.1));
+      break;
+    }
+  }
+
+  return g;
+}
+
+export function buildGearMesh(gear: GearDefinition, materials: ClayMaterialLibrary): THREE.Group {
+  const parts = clayParts(materials, true);
 
   if (gear.id === 'sword') {
-    const hilt = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.2, 0.06), bodyMat);
-    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.08), trimMat);
+    const g = new THREE.Group();
+    const hilt = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.2, 0.06), parts.dark);
+    hilt.name = 'Dark';
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 0.08), parts.trim);
+    guard.name = 'Trim';
     guard.position.y = 0.1;
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.03), materials.clayPrimary);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.85, 0.03), parts.body);
+    blade.name = 'Body';
     blade.position.y = 0.55;
     blade.castShadow = true;
-    g.add(hilt, guard, blade);
+    const ricasso = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.12, 0.05), parts.accent);
+    ricasso.name = 'Accent';
+    ricasso.position.y = 0.16;
+    g.add(hilt, guard, ricasso, blade);
     g.rotation.x = Math.PI / 2;
     return g;
   }
 
   if (gear.id === 'grenade') {
-    const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.11, 0), bodyMat);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.015, 6, 10), trimMat);
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.IcosahedronGeometry(0.11, 0), parts.dark);
+    body.name = 'Dark';
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.015, 6, 10), parts.trim);
+    ring.name = 'Trim';
     ring.position.y = 0.13;
-    g.add(body, ring);
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.09, 0.02), parts.accent);
+    lever.name = 'Accent';
+    lever.position.set(0.05, 0.09, 0);
+    g.add(body, ring, lever);
     return g;
   }
 
-  // Firearm (AK, Sniper, Shotgun, Pistol)
-  const len =
-    gear.id === 'sniper' ? 0.95 : gear.id === 'ak_rifle' ? 0.72 : gear.id === 'shotgun' ? 0.68 : 0.3;
-  const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.11, len * 0.55), bodyMat);
-  receiver.position.set(0, 0.05, len * 0.15);
-  receiver.castShadow = true;
-  g.add(receiver);
-
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, len * 0.65, 6), trimMat);
-  barrel.rotation.x = Math.PI / 2;
-  barrel.position.set(0, 0.07, len * 0.55);
-  g.add(barrel);
-
-  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.12, 0.06), bodyMat);
-  grip.position.set(0, -0.04, 0.02);
-  grip.rotation.x = 0.25;
-  g.add(grip);
-
-  if (gear.id === 'ak_rifle') {
-    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.16, 0.06), bodyMat);
-    mag.position.set(0, -0.07, 0.18);
-    mag.rotation.x = -0.3;
-    g.add(mag);
-  } else if (gear.id === 'sniper') {
-    const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.28, 8), trimMat);
-    scope.rotation.x = Math.PI / 2;
-    scope.position.set(0, 0.14, 0.18);
-    g.add(scope);
-  }
-
-  return g;
+  return buildGun(gear.id, parts);
 }
 
 interface TracerEffect {

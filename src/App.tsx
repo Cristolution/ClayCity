@@ -40,6 +40,7 @@ import { ClayWorldRenderer } from './render/renderer.ts';
 import { NavGrid, findPathAStar } from './sim/nav.ts';
 import { findSafeGroundY, raycastTiles } from './sim/physics.ts';
 import { Catalog } from './ui/Catalog.tsx';
+import { TrackPainter } from './ui/TrackPainter.tsx';
 import { EditorPanel } from './ui/EditorPanel.tsx';
 import { HomeMenu } from './ui/HomeMenu.tsx';
 import { HUD, type ObjectiveScreenPos } from './ui/HUD.tsx';
@@ -62,6 +63,9 @@ export default function App() {
   const [activeSeed, setActiveSeed] = useState(7);
   /** The map maker's parameters for the place being configured. */
   const [placeParams, setPlaceParams] = useState<PlaceParams>(DEFAULT_PLACE_PARAMS);
+  /** A path the player drew: the racing circuit, or the tower defense lane. */
+  const [drawnPath, setDrawnPath] = useState<Vec3[] | null>(null);
+  const [painterOpen, setPainterOpen] = useState(false);
 
   const [cameraMode, setCameraMode] = useState<CameraMode>('isometric');
   const [fps, setFps] = useState(60);
@@ -373,6 +377,10 @@ export default function App() {
       inputRef.current.cameraYaw = spawnedPlayer ? spawnedPlayer.yaw : 2.38;
       inputRef.current.cameraPitch = 0.22;
 
+      // A path the player drew is the circuit the racing mode drives and the
+      // lane the tower defense creeps walk.
+      world.setCustomPath(drawnPath);
+
       rendererRef.current?.setWorld(world);
       rendererRef.current?.cameraRig.setMode(newMode.manifest.defaultCamera);
       rendererRef.current?.cameraRig.snapToTarget();
@@ -453,7 +461,7 @@ export default function App() {
     return () => {
       lan.disconnect();
     };
-  }, [applyTileEditFromNetwork, initialLanCode, launchSession]);
+  }, [applyTileEditFromNetwork, initialLanCode, launchSession, drawnPath]);
 
   // Initialize persistent Three.js renderer + simulation loop once
   useEffect(() => {
@@ -1001,6 +1009,8 @@ export default function App() {
           onSelectPlace={setActivePlaceId}
           onChangeSeed={setActiveSeed}
           placeParams={placeParams}
+          onOpenPainter={() => setPainterOpen(true)}
+          hasDrawnPath={Boolean(drawnPath)}
           onChangePlaceParams={(next) => {
             setPlaceParams(next.params);
             setActiveSeed(next.seed);
@@ -1048,6 +1058,36 @@ export default function App() {
           inputManager={inputRef.current}
           accentColor={accentColor}
           onClose={() => setSettingsTab(null)}
+        />
+      )}
+
+      {painterOpen && (
+        <TrackPainter
+          title={
+            activeManifest.id === 'tower_defense'
+              ? 'Draw the Creep Lane'
+              : activeManifest.id === 'racing'
+                ? 'Draw the Circuit'
+                : 'Draw a Path'
+          }
+          hint={
+            activeManifest.id === 'tower_defense'
+              ? 'The creeps will walk the line you draw. Build your towers beside it.'
+              : activeManifest.id === 'racing'
+                ? 'A closed loop makes a circuit. The karts drive the line you draw.'
+                : 'Draw a path through the place.'
+          }
+          bounds={{
+            minX: 0,
+            minZ: 0,
+            maxX: worldRef.current.grid.width,
+            maxZ: worldRef.current.grid.depth,
+          }}
+          referencePaths={activePlace.paths}
+          value={drawnPath}
+          accentColor={accentColor}
+          onChange={setDrawnPath}
+          onClose={() => setPainterOpen(false)}
         />
       )}
 

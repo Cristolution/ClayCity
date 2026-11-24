@@ -9,15 +9,39 @@ export interface ValidationResult {
 }
 
 /**
- * Computes highest walkable surface Y at integer column (x, z).
+ * How tall a step the player can take.
+ *
+ * The character vaults a one metre step, catches a two metre wall and pulls
+ * itself over it, so two metres is the limit of a free climb. Anything
+ * higher needs a ladder, which the flood below treats as a door.
  */
-export function getColumnWalkHeight(
+export const CLIMB_LIMIT = 2;
+
+/**
+ * The walkable surface of a column.
+ *
+ * `low` is the lowest surface the column offers and `high` the highest one.
+ * A plain column of cubes has a single surface, but a stair cell is a ramp:
+ * its surface climbs from one end of the cell to the other, so the cell
+ * connects to whatever stands at either end of the flight.
+ */
+export interface ColumnSurface {
+  low: number;
+  high: number;
+}
+
+/**
+ * Computes the walkable surface of the column at (x, z).
+ */
+export function getColumnSurface(
   grid: WorldTileGrid,
   registry: DataRegistry,
   x: number,
   z: number,
-): number {
-  let highest = 0;
+): ColumnSurface {
+  let solid = 0;
+  let rampLow = Number.POSITIVE_INFINITY;
+  let rampHigh = Number.NEGATIVE_INFINITY;
   for (let y = 0; y < grid.maxHeight + 4; y++) {
     const t = grid.tiles.get(tileKey(x, y, z));
     if (!t) continue;
@@ -28,22 +52,35 @@ export function getColumnWalkHeight(
       continue;
     }
     if (def.collision === 'stairs') {
-      highest = Math.max(highest, y + 0.5);
+      rampLow = Math.min(rampLow, y + 0.05);
+      rampHigh = Math.max(rampHigh, y + 1);
     } else if (def.collision === 'slab') {
-      highest = Math.max(highest, y + 0.35);
+      solid = Math.max(solid, y + 0.35);
     } else if (def.collision === 'low_wall') {
-      highest = Math.max(highest, y + 0.9);
+      solid = Math.max(solid, y + 0.9);
     } else if (def.walkableTop) {
-      highest = Math.max(highest, y + 1);
+      solid = Math.max(solid, y + 1);
     }
   }
-  return highest;
+  if (rampHigh === Number.NEGATIVE_INFINITY) return { low: solid, high: solid };
+  return { low: Math.min(solid, rampLow), high: Math.max(solid, rampHigh) };
 }
 
 /**
- * Flood-fills across the generated world from the primary spawn (or center)
- * allowing step changes <= 1.25 m (or ladder/stair columns) to guarantee all zones
- * are mutually reachable.
+ * Computes highest walkable surface Y at integer column (x, z).
+ */
+export function getColumnWalkHeight(
+  grid: WorldTileGrid,
+  registry: DataRegistry,
+  x: number,
+  z: number,
+): number {
+  return getColumnSurface(grid, registry, x, z).high;
+}
+
+/**
+ * Flood-fills across the generated world from the primary spawn (or center),
+ * stepping up and down by at most one climb limit, or crossing a ladder.
  */
 export function validateWorldConnectivity(
   grid: WorldTileGrid,
@@ -51,13 +88,16 @@ export function validateWorldConnectivity(
   zones: ZoneDef[],
 ): ValidationResult {
   const { width, depth } = grid;
-  const heights = new Float32Array(width * depth);
+  const low = new Float32Array(width * depth);
+  const high = new Float32Array(width * depth);
   const hasLadder = new Uint8Array(width * depth);
 
   for (let z = 0; z < depth; z++) {
     for (let x = 0; x < width; x++) {
       const idx = z * width + x;
-      heights[idx] = getColumnWalkHeight(grid, registry, x, z);
+      const surface = getColumnSurface(grid, registry, x, z);
+      low[idx] = surface.low;
+      high[idx] = surface.high;
       for (let y = 0; y < grid.maxHeight + 4; y++) {
         const t = grid.tiles.get(tileKey(x, y, z));
         if (t && registry.getTile(t.tileId)?.climbable) {
@@ -88,7 +128,6 @@ export function validateWorldConnectivity(
     reachableCount++;
     const cx = idx % width;
     const cz = Math.floor(idx / width);
-    const ch = heights[idx];
 
     for (const [dx, dz] of dirs) {
       const nx = cx + dx;
@@ -97,10 +136,12 @@ export function validateWorldConnectivity(
       const nIdx = nz * width + nx;
       if (visited[nIdx]) continue;
 
-      const nh = heights[nIdx];
-      const diff = Math.abs(nh - ch);
-      // Reachable if step <= 1.25 m (vault/stairs) or adjacent to a climbable ladder
-      if (diff <= 1.25 || hasLadder[idx] === 1 || hasLadder[nIdx] === 1) {
+      // The two columns have to be within a climb of each other, measured
+      // from the lowest surface of one to the highest surface of the other.
+      const gap = Math.max(0, high[nIdx] - low[idx], high[idx] - low[nIdx]);
+      // Reachable if the step is within the climb limit or a ladder stands
+      // in either column.
+      if (gap <= CLIMB_LIMIT || hasLadder[idx] === 1 || hasLadder[nIdx] === 1) {
         visited[nIdx] = 1;
         queue.push(nIdx);
       }

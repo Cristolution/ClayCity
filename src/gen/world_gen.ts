@@ -8,14 +8,30 @@ import type {
   Vec3,
   WorldTileGrid,
 } from '../core/types.ts';
-import { buildConstraints, type ConstraintGrid } from './constraints.ts';
+import {
+  DIRS_X,
+  DIRS_Z,
+  DIR_ROT_Y,
+  DIR_NORTH,
+  oppositeDir,
+  ZONE_AUTO,
+  ZONE_EMPTY,
+  ZONE_GARDEN,
+  ZONE_LOW,
+  ZONE_PLAZA,
+  ZONE_STREET,
+  ZONE_TALL,
+  applyConeHill,
+  applyZoneTerrain,
+  buildConstraints,
+  type ConstraintGrid,
+} from './constraints.ts';
 import {
   LAYOUT_N,
   decorHash,
   makeStructuralRng,
   normalizePlaceParams,
   parseLayout,
-  peakToCell,
   zoneFromChar,
   type PlaceParams,
   type Zone,
@@ -30,17 +46,22 @@ export interface GeneratedWorldResult {
 }
 
 // ---------------------------------------------------------------------------
-// Zones painted on the 16x16 map-maker layout
+// Rules
 // ---------------------------------------------------------------------------
 
-const ZONE_AUTO = 0;
-const ZONE_PLAZA = 1;
-const ZONE_STREET = 2;
-const ZONE_LOW = 3;
-const ZONE_TALL = 4;
-const ZONE_GARDEN = 5;
-const ZONE_EMPTY = 6;
+/**
+ * How tall a step the player can take. The reference uses the same limit: a
+ * one metre step is vaulted, a two metre wall is jumped and caught.
+ */
+const CLIMB_LIMIT = 2;
 
+/** How many stair flights a city of this size gets: one per 40 cells. */
+const STAIR_BUDGET_DIVISOR = 40;
+
+/**
+ * The zone codes of the painted layout. They mirror `constraints.ts`, which
+ * applies them to the terrain.
+ */
 const ZONE_CODE: Record<Zone, number> = {
   auto: ZONE_AUTO,
   plaza: ZONE_PLAZA,
@@ -90,12 +111,9 @@ const SALT_LANTERN = 0x77c0d21f;
 const SALT_WALL = 0x1d4b8f03;
 const SALT_DOME = 0x3ab5c1d7;
 
-/**
- * The reference generator raises a plot by one or two floors and lets the
- * "towers" knob add two or three more. This divisor scales that rise with
- * the map-maker's height knob, so a taller city is one knob away.
- */
-const REFERENCE_RISE_SCALE = 5;
+// ---------------------------------------------------------------------------
+// The generation context
+// ---------------------------------------------------------------------------
 
 interface GenCtx {
   grid: WorldTileGrid;
@@ -108,25 +126,26 @@ interface GenCtx {
   rng: SeededRNG;
   c: ConstraintGrid;
   crates: Vec3[];
-  /** Absolute top Y of the structure standing on each column (0 = none). */
-  tops: Int16Array;
-  /** 1 when a building plot already owns the cell. */
-  claimed: Uint8Array;
   /** Painted layout zone code per cell. */
   layout: Uint8Array;
   /** Chance that an open cell away from the buildings gets a shrub. */
   plantScatter: number;
+  /** Every building plot, in the order they were planned. */
+  plots: Plot[];
+  /** The wall faces a ladder hangs on (cell * 4 + direction). */
+  ladderEdges: Set<number>;
 }
 
+/** One building: a rectangle of columns that share a single roof. */
 interface Plot {
   x: number;
   z: number;
   w: number;
   d: number;
-  /** Ground level of the plot (the terrain top under it). */
-  baseY: number;
-  /** Number of floors; the roof sits at baseY + floors. */
-  floors: number;
+  /** The shared roof: the top of every column of the plot. */
+  top: number;
+  /** The highest ground under the plot. */
+  base: number;
   /** 0 = light clay body, 1 = the second, marginally darker clay body. */
   tint: number;
   /** Per-building bit that decides which floors carry windows. */
@@ -275,6 +294,10 @@ function scalePlace(place: PlaceDefinition, size: number): PlaceDefinition {
   };
 }
 
+// ---------------------------------------------------------------------------
+// The pipeline
+// ---------------------------------------------------------------------------
+
 function buildSingleWorld(
   place: PlaceDefinition,
   preset: GeneratorPreset,
@@ -284,7 +307,8 @@ function buildSingleWorld(
   const width = place.gridWidth || preset.gridWidth;
   const depth = place.gridDepth || preset.gridDepth;
   const layout = buildLayoutMap(params.layout, width, depth);
-  const constraints = prepareConstraints(place, params, layout, width, depth);
+  const layoutRects = layoutTiles(width, depth);
+  const constraints = buildConstraints(width, depth, place.heightProfile, place.zones, place.paths);
 
   const grid: WorldTileGrid = {
     width,
@@ -305,10 +329,10 @@ function buildSingleWorld(
     rng: makeStructuralRng(seed),
     c: constraints,
     crates: [],
-    tops: new Int16Array(width * depth),
-    claimed: new Uint8Array(width * depth),
     layout,
     plantScatter: 0.05,
+    plots: [],
+    ladderEdges: new Set<number>(),
   };
 
   if (preset.algorithm === 'flat') {
@@ -316,10 +340,21 @@ function buildSingleWorld(
     return { grid, crates: ctx.crates };
   }
 
-  if (place.heightProfile !== 'flat') {
-    fillTerraceBase(grid, constraints);
-  }
+  // 1. The hill: a cone with its peak at the painted marker, the summit of
+  //    the place, or wherever the seed puts it.
+  const peak = pickPeak(ctx);
+  const slope = coneSlope(ctx);
+  applyConeHill(ctx.c, peak.x, peak.z, slope);
 
+  // 2. The painted layout bends the terrain: a plaza flattens, an empty
+  //    patch drops to the ground, a street becomes an alley.
+  applyZoneTerrain(ctx.c, ctx.layout, layoutRects);
+
+  // The ground under the city is now settled: this is the baseline every
+  // plot stands on and the level every clearing is cut back to.
+  ctx.c.terrain = ctx.c.heights.slice();
+
+  // 3. The city itself.
   if (preset.id === 'RoadFirstCity') {
     buildRoadFirstCity(ctx);
   } else if (preset.id === 'MarketTerraces') {
@@ -336,8 +371,31 @@ function buildSingleWorld(
     buildCity(ctx);
   }
 
+  // 4. The clearings and the details that live on the ground. They change
+  //    the ground level, so they have to settle before the access routes
+  //    are planned.
+  carveZoneClearings(ctx);
+  scatterPlants(ctx);
+  scatterLanterns(ctx);
+  if (preset.id === 'MarketTerraces') placeMarketStairs(ctx);
+
+  // 5. The summit platform, so the stairs and ladders can use it.
   buildSummitPlatform(ctx);
-  carveZoneClearings(grid, place, constraints);
+
+  // 6. Access: stairs first, then the ladders that make the city reachable.
+  placeStairs(ctx);
+  connectWithLadders(ctx);
+  addEscapeLadders(ctx);
+  addExtraLadders(ctx);
+
+  // 7. The tiles, derived from the column heightmap.
+  emitWorld(ctx);
+  addRoofDetails(ctx);
+
+  // 8. The crates, which are props rather than tiles.
+  scatterRoofCrates(ctx);
+  scatterGroundCrates(ctx);
+
   applyOverrides(grid, place.overrides);
 
   return { grid, crates: ctx.crates };
@@ -361,181 +419,101 @@ function buildLayoutMap(layout: string, width: number, depth: number): Uint8Arra
   return map;
 }
 
-/**
- * Builds the terrain and applies the painted zones to it:
- * PLAZA flattens to the lowest point of its region, EMPTY drops to ground
- * level, and a painted peak raises a hill around it.
- */
-function prepareConstraints(
-  place: PlaceDefinition,
-  params: PlaceParams,
-  layout: Uint8Array,
+/** The rectangles the painted layout stretches over. */
+function layoutTiles(
   width: number,
   depth: number,
-): ConstraintGrid {
-  const c = buildConstraints(width, depth, place.heightProfile, place.zones, place.paths);
-
-  // PLAZA: flatten the region to its lowest point.
+): { x0: number; x1: number; z0: number; z1: number }[] {
+  const out: { x0: number; x1: number; z0: number; z1: number }[] = [];
   for (let ly = 0; ly < LAYOUT_N; ly++) {
     for (let lx = 0; lx < LAYOUT_N; lx++) {
-      const rect = layoutRect(lx, ly, width, depth);
-      let min = Number.POSITIVE_INFINITY;
-      let allPlaza = true;
-      for (let z = rect.z0; z < rect.z1; z++) {
-        for (let x = rect.x0; x < rect.x1; x++) {
-          const i = z * width + x;
-          if (layout[i] !== ZONE_PLAZA) {
-            allPlaza = false;
-            continue;
-          }
-          min = Math.min(min, c.baseHeight[i]);
-        }
-      }
-      if (!allPlaza || !Number.isFinite(min)) continue;
-      for (let z = rect.z0; z < rect.z1; z++) {
-        for (let x = rect.x0; x < rect.x1; x++) {
-          c.baseHeight[z * width + x] = min;
-        }
-      }
-      // A plaza that sits below its surroundings would wall itself in, so the
-      // ring around it is pulled down to a single step.
-      smoothPlazaRim(c, layout, rect, min, width, depth);
+      const x0 = Math.floor((lx * width) / LAYOUT_N);
+      const x1 = Math.max(x0 + 1, Math.floor(((lx + 1) * width) / LAYOUT_N));
+      const z0 = Math.floor((ly * depth) / LAYOUT_N);
+      const z1 = Math.max(z0 + 1, Math.floor(((ly + 1) * depth) / LAYOUT_N));
+      out.push({ x0, x1, z0, z1 });
     }
   }
-
-  // EMPTY: drop the region to ground level.
-  for (let i = 0; i < layout.length; i++) {
-    if (layout[i] === ZONE_EMPTY) c.baseHeight[i] = 0;
-  }
-
-  applyPeakBump(c, params, place, width, depth);
-
-  return c;
-}
-
-function layoutRect(
-  lx: number,
-  ly: number,
-  width: number,
-  depth: number,
-): { x0: number; x1: number; z0: number; z1: number } {
-  const x0 = Math.floor((lx * width) / LAYOUT_N);
-  const x1 = Math.max(x0 + 1, Math.floor(((lx + 1) * width) / LAYOUT_N));
-  const z0 = Math.floor((ly * depth) / LAYOUT_N);
-  const z1 = Math.max(z0 + 1, Math.floor(((ly + 1) * depth) / LAYOUT_N));
-  return { x0, x1, z0, z1 };
-}
-
-/** Pulls the ring around a plaza down so the plaza is never a pit. */
-function smoothPlazaRim(
-  c: ConstraintGrid,
-  layout: Uint8Array,
-  rect: { x0: number; x1: number; z0: number; z1: number },
-  plazaHeight: number,
-  width: number,
-  depth: number,
-): void {
-  for (let z = rect.z0 - 1; z <= rect.z1; z++) {
-    for (let x = rect.x0 - 1; x <= rect.x1; x++) {
-      if (x < 0 || x >= width || z < 0 || z >= depth) continue;
-      const inside = x >= rect.x0 && x < rect.x1 && z >= rect.z0 && z < rect.z1;
-      if (inside) continue;
-      const i = z * width + x;
-      if (layout[i] === ZONE_EMPTY) continue;
-      const h = c.baseHeight[i];
-      if (h - plazaHeight > 1) c.baseHeight[i] = plazaHeight + 1;
-      else if (plazaHeight - h > 1) c.baseHeight[i] = plazaHeight - 1;
-    }
-  }
+  return out;
 }
 
 /**
- * Raises a hill around the painted peak. The height changes by at most one
- * metre per cell, so the slope stays walkable.
+ * Where the hill's peak stands.
+ *
+ * The painted `^` marker is authoritative: it wins over everything else.
+ * Without one, the summit of the place is the peak, so a parkour map climbs
+ * to the summit the mode asks for. Failing that the seed decides.
  */
-function applyPeakBump(
-  c: ConstraintGrid,
-  params: PlaceParams,
-  place: PlaceDefinition,
-  width: number,
-  depth: number,
-): void {
-  if (place.heightProfile === 'flat') return;
-  const peak = peakToCell(params.peak);
-  if (!peak) return;
-  const px = ((peak.x + 0.5) / LAYOUT_N) * width;
-  const pz = ((peak.y + 0.5) / LAYOUT_N) * depth;
-  const radius = Math.max(4, 0.35 * Math.min(width, depth));
-  const amp = 1 + Math.round(params.steepness * 3);
-  for (let z = 0; z < depth; z++) {
-    for (let x = 0; x < width; x++) {
-      const dist = Math.hypot(x - px, z - pz);
-      const f = Math.max(0, 1 - dist / radius);
-      const bump = Math.floor(amp * f * f);
-      if (bump > 0) c.baseHeight[z * width + x] += bump;
-    }
+function pickPeak(ctx: GenCtx): { x: number; z: number } {
+  const { grid, params, place } = ctx;
+  const width = grid.width;
+  const depth = grid.depth;
+  if (params.peak.x >= 0 && params.peak.y >= 0) {
+    return { x: params.peak.x * width, z: params.peak.y * depth };
   }
+  const summit = place.zones.find((z) => z.kind === 'summit');
+  if (summit) return { x: Math.round(summit.x), z: Math.round(summit.z) };
+  return {
+    x: width * ctx.rng.range(0.38, 0.5),
+    z: depth * ctx.rng.range(0.38, 0.5),
+  };
 }
 
-function fillTerraceBase(grid: WorldTileGrid, c: ConstraintGrid): void {
-  for (let z = 0; z < c.depth; z++) {
-    for (let x = 0; x < c.width; x++) {
-      const h = c.baseHeight[z * c.width + x];
-      for (let y = 0; y < h; y++) {
-        grid.tiles.set(tileKey(x, y, z), {
-          x,
-          y,
-          z,
-          tileId: y === h - 1 ? 'ground' : 'block',
-          rotY: 0,
-        });
-      }
-    }
-  }
+/** How fast the hill falls away: the steepness knob, plus the seed's jitter. */
+function coneSlope(ctx: GenCtx): number {
+  const steep = 0.4 + (1.6 - 0.4) * ctx.params.steepness;
+  return ctx.rng.range(0.3, 0.4) * steep;
 }
 
 // ---------------------------------------------------------------------------
-// The city generator (CityGrowth and the default algorithm)
+// The city
 // ---------------------------------------------------------------------------
 
 /**
  * Grows a clay city out of 1-3 x 1-3 plots.
  *
- * Structure follows the reference rules: a plot is a rectangle at one
- * uniform height, the rise comes from the map-maker's height knob, and a
- * small plot that wins the tower roll grows two or three floors higher.
+ * A plot is a rectangle of columns that share one roof. The roof sits one or
+ * two metres above the highest ground under the plot, and a small plot that
+ * wins the tower roll shoots up two or three metres higher.
  */
 function buildCity(ctx: GenCtx): void {
-  const { grid, params } = ctx;
-  const { width, depth } = grid;
-  const blocked = new Uint8Array(width * depth);
+  const blocked = new Uint8Array(ctx.grid.width * ctx.grid.depth);
   for (let i = 0; i < blocked.length; i++) {
     if (ctx.c.protectedWalkable[i] === 1) blocked[i] = 1;
   }
-
   carveAlleys(ctx, blocked);
+  growPlots(ctx, blocked, 1);
+}
 
-  const attempts = Math.max(4, Math.round(width * depth * params.density * 0.45));
+/**
+ * Places plots until the density budget runs out.
+ *
+ * The budget is the reference's: one attempt per cell of the map times the
+ * density knob. A rejected attempt costs nothing but a roll of the dice.
+ */
+function growPlots(ctx: GenCtx, blocked: Uint8Array, scale: number): Plot[] {
+  const { grid, params } = ctx;
+  const attempts = Math.max(4, Math.round(grid.width * grid.depth * params.density * scale));
   const plots: Plot[] = [];
   for (let i = 0; i < attempts; i++) {
     const w = ctx.rng.int(1, 3);
     const d = ctx.rng.int(1, 3);
-    const x = ctx.rng.int(1, Math.max(1, width - w - 1));
-    const z = ctx.rng.int(1, Math.max(1, depth - d - 1));
+    const x = ctx.rng.int(1, Math.max(1, grid.width - w - 1));
+    const z = ctx.rng.int(1, Math.max(1, grid.depth - d - 1));
     const plot = planPlot(ctx, x, z, w, d, blocked);
     if (!plot) continue;
     plots.push(plot);
     claimPlot(ctx, plot, blocked);
   }
-
   commitPlots(ctx, plots);
+  return plots;
 }
 
 /**
  * Turns a candidate rectangle into a plot, or rejects it.
  *
  * A plot is rejected when it crosses a protected corridor, a painted no-build
- * zone, a terrain step it cannot bridge, or when its top exceeds the height
+ * zone, a column another plot already owns, or when its top breaks the height
  * cap that its zone allows.
  */
 function planPlot(
@@ -550,40 +528,35 @@ function planPlot(
   const zone = ctx.layout[z * grid.width + x];
   if (ZONE_NO_BUILD.has(zone)) return null;
 
-  let baseY = 0;
-  let minH = Number.POSITIVE_INFINITY;
+  let base = 0;
+  let ground = Number.POSITIVE_INFINITY;
   for (let dz = 0; dz < d; dz++) {
     for (let dx = 0; dx < w; dx++) {
       const i = (z + dz) * grid.width + (x + dx);
       if (i < 0 || i >= blocked.length) return null;
       if (blocked[i] === 1) return null;
       if (ZONE_NO_BUILD.has(ctx.layout[i])) return null;
-      const h = ctx.c.baseHeight[i];
-      baseY = Math.max(baseY, h);
-      minH = Math.min(minH, h);
+      const h = ctx.c.heights[i];
+      base = Math.max(base, h);
+      ground = Math.min(ground, h);
     }
   }
-  // A plot may not span a terrain step it cannot bridge.
-  if (baseY - minH > 1) return null;
 
   let cap = params.height;
   if (zone === ZONE_LOW) cap = Math.min(cap, 2);
   else if (zone === ZONE_TALL) cap += 6;
 
-  const rise = ctx.rng.int(1, 2);
-  let floors = Math.round((rise * cap) / REFERENCE_RISE_SCALE);
-  floors = Math.max(1, Math.min(cap, floors));
-
-  // A tall zone always offers a tower, a low zone never does, and anywhere
-  // else the towers knob decides. A plot whose top would break the cap is
-  // rejected rather than shortened.
+  // The reference raises a plot by one or two metres, and lets a small plot
+  // that wins the tower roll shoot up two or three metres higher.
+  let rise = ctx.rng.int(1, 2);
   const towerChance = zone === ZONE_TALL ? 0.6 : zone === ZONE_LOW ? 0 : params.towers;
   if (w * d <= 4 && ctx.rng.chance(towerChance)) {
-    floors += ctx.rng.int(2, 3);
-    if (floors > cap) return null;
+    rise += ctx.rng.int(2, 3);
   }
+  if (base + rise - ground > cap) return null;
 
-  return { x, z, w, d, baseY, floors, tint: 0, parity: 0, hx: x, hz: z };
+  const top = base + rise;
+  return { x, z, w, d, top, base, tint: 0, parity: 0, hx: x, hz: z };
 }
 
 function claimPlot(ctx: GenCtx, plot: Plot, blocked: Uint8Array): void {
@@ -592,121 +565,149 @@ function claimPlot(ctx: GenCtx, plot: Plot, blocked: Uint8Array): void {
     for (let dx = 0; dx < plot.w; dx++) {
       const i = (plot.z + dz) * width + (plot.x + dx);
       blocked[i] = 1;
-      ctx.claimed[i] = 1;
+      ctx.c.keepClear[i] = 0;
+      ctx.c.owners[i] = ctx.plots.length + 1;
+      // A building is a prism: every column of the footprint is solid from
+      // the ground up to the shared roof.
+      ctx.c.heights[i] = plot.top;
     }
   }
 }
 
 /**
- * Places every plot: bodies first (tallest first, so that a short building
- * still shows its facade against a tall neighbour), then the roof trim.
+ * Gives every plot its clay body and its decoration bits.
+ *
+ * The bodies are not drawn here: the tiles come out of the column heightmap
+ * at the end, so the roof of a building is always the top of its columns.
  */
 function commitPlots(ctx: GenCtx, plots: Plot[]): void {
-  const ordered = [...plots].sort((a, b) => b.floors - a.floors);
-  for (const plot of ordered) {
+  for (const plot of plots) {
     plot.tint = decor(ctx, plot.hx, 0, plot.hz, SALT_TINT) < 0.3 ? 1 : 0;
     plot.parity = decor(ctx, plot.hx, 1, plot.hz, SALT_PARITY) < 0.5 ? 0 : 1;
-    placeBuilding(ctx, plot);
   }
-  for (const plot of ordered) {
-    addRoofTrim(ctx, plot);
-    attachAccess(ctx, plot);
-  }
-  for (const plot of ordered) {
-    addDome(ctx, plot);
-  }
-  for (const plot of ordered) {
-    scatterRoofCrate(ctx, plot);
-  }
-  scatterGroundCrates(ctx);
-  scatterPlants(ctx);
-  scatterLanterns(ctx, ordered);
-  addExtraLadders(ctx, ordered);
-  addScaffolds(ctx, ordered);
+  ctx.plots.push(...plots);
 }
 
 // ---------------------------------------------------------------------------
-// Buildings
+// The emission: tiles out of the column heightmap
 // ---------------------------------------------------------------------------
 
 /**
- * Builds one building.
+ * Draws every column of the world.
  *
- * The facade rule comes from the reference: doors and arches only sit at the
- * base level of an exposed face, windows only on alternating floors, and a
- * per-building parity bit decides which floors those are.
+ * The column height is the truth: the cubes of a column are drawn from the
+ * ground up, and the roof of a building is the top face of its highest
+ * cube. Nothing floats, nothing hangs and no two heights share a roof.
  */
-function placeBuilding(ctx: GenCtx, plot: Plot): void {
+function emitWorld(ctx: GenCtx): void {
   const { grid } = ctx;
-  const bodyTile = plot.tint === 1 ? 'ground' : 'block';
-
-  for (let dz = 0; dz < plot.d; dz++) {
-    for (let dx = 0; dx < plot.w; dx++) {
-      const cx = plot.x + dx;
-      const cz = plot.z + dz;
-      const perimeter = dx === 0 || dz === 0 || dx === plot.w - 1 || dz === plot.d - 1;
-      for (let s = 0; s < plot.floors; s++) {
-        const y = plot.baseY + s;
-        const hx = plot.hx + dx;
-        const hz = plot.hz + dz;
-        // The base course reads as a plinth: the second, marginally darker clay.
-        let tileId = s === 0 && perimeter ? 'ground' : bodyTile;
-        let rotY = 0;
-
-        const faces = exposedFaces(ctx, cx, cz, y, plot);
-        if (faces.length > 0) {
-          if (s === 0) {
-            const h = decor(ctx, hx, y, hz, SALT_BASE);
-            const archChance = 0.14 * ctx.params.arches;
-            const doorChance = 0.12 * ctx.params.doors;
-            if (h < archChance) {
-              tileId = 'arch';
-              rotY = pickFace(ctx, hx, y, hz, faces, SALT_ARCH);
-            } else if (h < archChance + doorChance) {
-              tileId = 'door_block';
-              rotY = pickFace(ctx, hx, y, hz, faces, SALT_DOOR);
-            }
-          } else if ((y + plot.parity) % 2 === 1) {
-            if (decor(ctx, hx, y, hz, SALT_WINDOW) < ctx.params.windows) {
-              tileId = 'window_block';
-              rotY = pickFace(ctx, hx, y, hz, faces, SALT_WINDOW);
-            }
-          }
-        }
-
-        grid.tiles.set(tileKey(cx, y, cz), { x: cx, y, z: cz, tileId, rotY });
-      }
+  for (let z = 0; z < grid.depth; z++) {
+    for (let x = 0; x < grid.width; x++) {
+      emitColumn(ctx, x, z);
     }
   }
+}
 
-  const top = plot.baseY + plot.floors;
-  for (let dz = 0; dz < plot.d; dz++) {
-    for (let dx = 0; dx < plot.w; dx++) {
-      ctx.tops[(plot.z + dz) * grid.width + (plot.x + dx)] = top;
+function emitColumn(ctx: GenCtx, x: number, z: number): void {
+  const { grid, c } = ctx;
+  const i = z * grid.width + x;
+  const h = c.heights[i];
+  if (h <= 0) return;
+  const owner = c.owners[i];
+  const plot = owner > 0 ? ctx.plots[owner - 1] : undefined;
+  const ground = c.terrain[i];
+  const perimeter = plot ? isPerimeterCell(plot, x, z) : false;
+
+  for (let y = 0; y < h; y++) {
+    const key = tileKey(x, y, z);
+    if (grid.tiles.has(key)) continue;
+
+    // A column without a building is bare terrace: the top cube is the
+    // surface, the rest is the mass under it.
+    if (!plot) {
+      grid.tiles.set(key, {
+        x,
+        y,
+        z,
+        tileId: y === h - 1 ? 'ground' : 'block',
+        rotY: 0,
+      });
+      continue;
     }
+    // Under the ground the building is still solid, but it is never seen.
+    if (y < ground) {
+      grid.tiles.set(key, { x, y, z, tileId: 'block', rotY: 0 });
+      continue;
+    }
+
+    const body = plot.tint === 1 ? 'ground' : 'block';
+    const faces = exposedFaces(ctx, x, z, y);
+    const hx = plot.hx + (x - plot.x);
+    const hz = plot.hz + (z - plot.z);
+
+    if (faces.length > 0 && y === ground) {
+      // The base course carries the doorway or the arch.
+      const roll = decor(ctx, hx, y, hz, SALT_BASE);
+      const archChance = 0.14 * ctx.params.arches;
+      const doorChance = 0.12 * ctx.params.doors;
+      if (roll < archChance) {
+        grid.tiles.set(key, {
+          x,
+          y,
+          z,
+          tileId: 'arch',
+          rotY: pickFace(ctx, hx, y, hz, faces, SALT_ARCH),
+        });
+        continue;
+      }
+      if (roll < archChance + doorChance) {
+        grid.tiles.set(key, {
+          x,
+          y,
+          z,
+          tileId: 'door_block',
+          rotY: pickFace(ctx, hx, y, hz, faces, SALT_DOOR),
+        });
+        continue;
+      }
+    }
+
+    if (perimeter && (y === ground || y === h - 1)) {
+      // The plinth course at the foot and the cornice course at the top of
+      // the wall. Both are derived from the column, so they line up with it.
+      grid.tiles.set(key, { x, y, z, tileId: 'ground', rotY: 0 });
+      continue;
+    }
+
+    if (faces.length > 0 && (y + plot.parity) % 2 === 1) {
+      if (decor(ctx, hx, y, hz, SALT_WINDOW) < ctx.params.windows) {
+        grid.tiles.set(key, {
+          x,
+          y,
+          z,
+          tileId: 'window_block',
+          rotY: pickFace(ctx, hx, y, hz, faces, SALT_WINDOW),
+        });
+        continue;
+      }
+    }
+
+    grid.tiles.set(key, { x, y, z, tileId: body, rotY: 0 });
   }
 }
 
 /** The faces of a cell that are not covered by a taller neighbour. */
-function exposedFaces(
-  ctx: GenCtx,
-  cx: number,
-  cz: number,
-  y: number,
-  plot: Plot,
-): number[] {
+function exposedFaces(ctx: GenCtx, cx: number, cz: number, y: number): number[] {
+  const { grid, c } = ctx;
   const out: number[] = [];
   for (let f = 0; f < 4; f++) {
     const nx = cx + FACE_DX[f];
     const nz = cz + FACE_DZ[f];
-    if (nx >= plot.x && nx < plot.x + plot.w && nz >= plot.z && nz < plot.z + plot.d) continue;
-    if (nx < 0 || nx >= ctx.grid.width || nz < 0 || nz >= ctx.grid.depth) {
+    if (nx < 0 || nx >= grid.width || nz < 0 || nz >= grid.depth) {
       out.push(f);
       continue;
     }
-    const i = nz * ctx.grid.width + nx;
-    const nTop = Math.max(ctx.c.baseHeight[i], ctx.tops[i]);
-    if (nTop <= y) out.push(f);
+    if (c.heights[nz * grid.width + nx] <= y) out.push(f);
   }
   return out;
 }
@@ -723,178 +724,490 @@ function pickFace(
   return faces[Math.min(faces.length - 1, Math.floor(h * faces.length))];
 }
 
+function isPerimeterCell(plot: Plot, x: number, z: number): boolean {
+  return (
+    x === plot.x ||
+    x === plot.x + plot.w - 1 ||
+    z === plot.z ||
+    z === plot.z + plot.d - 1
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Access: stairs
+// ---------------------------------------------------------------------------
+
 /**
- * The roof edge: a cornice band of roof slabs, or a wire railing where the
- * roof drops away sharply.
+ * Places the stair flights of the city.
+ *
+ * The budget is the reference's: one flight per 40 cells of the map, times
+ * the stairs knob. A cell in an alley is far more likely to grow one than a
+ * cell in the open.
  */
-function addRoofTrim(ctx: GenCtx, plot: Plot): void {
-  const topY = plot.baseY + plot.floors;
-  for (let dz = 0; dz < plot.d; dz++) {
-    for (let dx = 0; dx < plot.w; dx++) {
-      const cx = plot.x + dx;
-      const cz = plot.z + dz;
-      const outs = outwardFaces(plot, dx, dz);
-      if (outs.length === 0) continue;
-      let bestFace = outs[0];
-      let bestDrop = -Infinity;
-      for (const f of outs) {
-        const drop = dropBeyond(ctx, cx, cz, f, topY);
-        if (drop > bestDrop) {
-          bestDrop = drop;
-          bestFace = f;
+function placeStairs(ctx: GenCtx): void {
+  const { grid, c } = ctx;
+  const n = grid.width * grid.depth;
+  let budget = Math.floor((n / STAIR_BUDGET_DIVISOR) * ctx.params.stairs);
+  if (budget <= 0) return;
+  const order = ctx.rng.shuffle(Array.from({ length: n }, (_, i) => i));
+  for (const i of order) {
+    if (budget <= 0) return;
+    const x = i % grid.width;
+    const z = Math.floor(i / grid.width);
+    const chance = c.alley[i] === 1 ? 0.55 : 0.06;
+    if (!ctx.rng.chance(chance)) continue;
+    const dirs = ctx.rng.shuffle([0, 1, 2, 3]);
+    for (const dir of dirs) {
+      if (tryStair(ctx, x, z, dir)) {
+        budget -= 1;
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Tries to grow a stair flight from a cell towards a higher neighbour.
+ *
+ * The reference's rules, one by one: the rise must be one or two metres, the
+ * cells the flight runs over must all stand at the lower level, the wall
+ * face must be free, and the whole flight is marked so that nothing else can
+ * claim it. A flight always spans `rise` cells, so two stair tiles can never
+ * end up in the same cell.
+ *
+ * The flight is a ramp: every cell of it stands one metre higher than the
+ * one before it, and carries a single stair tile that climbs from its own
+ * ground to the ground of the next cell.
+ */
+function tryStair(ctx: GenCtx, x: number, z: number, dir: number): boolean {
+  const { grid, c } = ctx;
+  const w = grid.width;
+  const d = grid.depth;
+  const bx = x + DIRS_X[dir];
+  const bz = z + DIRS_Z[dir];
+  if (bx < 0 || bx >= w || bz < 0 || bz >= d) return false;
+  const bi = bz * w + bx;
+  const base = c.heights[z * w + x];
+  const rise = c.heights[bi] - base;
+  if (rise < 1 || rise > 2) return false;
+  if (c.keepClear[bi] === 1) return false;
+  if (c.reservedFaces[bi * 4 + oppositeDir(dir)]) return false;
+
+  for (let k = 0; k < rise; k++) {
+    const sx = x - DIRS_X[dir] * k;
+    const sz = z - DIRS_Z[dir] * k;
+    if (sx < 0 || sx >= w || sz < 0 || sz >= d) return false;
+    const si = sz * w + sx;
+    if (c.keepClear[si] === 1) return false;
+    if (c.owners[si] !== 0) return false;
+    if (c.heights[si] !== base) return false;
+  }
+
+  const fx = x - DIRS_X[dir] * rise;
+  const fz = z - DIRS_Z[dir] * rise;
+  if (fx >= 0 && fx < w && fz >= 0 && fz < d) {
+    if (c.heights[fz * w + fx] > base) return false;
+  }
+
+  const rotY = DIR_ROT_Y[dir];
+  for (let k = 0; k < rise; k++) {
+    const sx = x - DIRS_X[dir] * k;
+    const sz = z - DIRS_Z[dir] * k;
+    const si = sz * w + sx;
+    const h = base + (rise - 1 - k);
+    c.heights[si] = h;
+    c.keepClear[si] = 1;
+    c.stairCells[si] = 1;
+    grid.tiles.set(tileKey(sx, h, sz), { x: sx, y: h, z: sz, tileId: 'stairs', rotY });
+  }
+  c.keepClear[bi] = 1;
+  c.reservedFaces[bi * 4 + oppositeDir(dir)] = 1;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Access: ladders
+// ---------------------------------------------------------------------------
+
+/**
+ * Hangs a ladder on a wall face.
+ *
+ * The ladder stands in the lower cell and climbs to the top of the wall, so
+ * the player can step off onto the roof.
+ */
+function addLadder(ctx: GenCtx, x: number, z: number, dir: number): void {
+  const { grid, c } = ctx;
+  const w = grid.width;
+  const d = grid.depth;
+  const bx = x + DIRS_X[dir];
+  const bz = z + DIRS_Z[dir];
+  if (bx < 0 || bx >= w || bz < 0 || bz >= d) return;
+  const si = z * w + x;
+  const bi = bz * w + bx;
+  const bottom = c.heights[si];
+  const top = c.heights[bi];
+  if (top - bottom < 1) return;
+  const rotY = DIR_ROT_Y[dir];
+  for (let y = bottom; y < top; y++) {
+    grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'ladder', rotY });
+  }
+  c.keepClear[si] = 1;
+  c.keepClear[bi] = 1;
+  c.reservedFaces[bi * 4 + oppositeDir(dir)] = 1;
+  ctx.ladderEdges.add(si * 4 + dir);
+}
+
+/**
+ * Makes the whole city reachable from the spawn.
+ *
+ * The flood fills everything the player can walk to (a step of at most two
+ * metres up, any drop down). Whatever it cannot reach gets a ladder on the
+ * shallowest wall that leads to it, until nothing is left out.
+ */
+function connectWithLadders(ctx: GenCtx): void {
+  const { grid, c } = ctx;
+  const n = grid.width * grid.depth;
+  const start = spawnCellIndex(ctx);
+  if (start < 0) return;
+  const reached = new Uint8Array(n);
+  reached[start] = 1;
+  const queue: number[] = [start];
+  floodReach(ctx, reached, queue);
+
+  let pending: number[] = [];
+  for (let i = 0; i < n; i++) if (reached[i] === 0) pending.push(i);
+
+  for (let guard = 0; guard < 400 && pending.length > 0; guard++) {
+    let bestRise = Number.POSITIVE_INFINITY;
+    let bestCell = -1;
+    let bestDir = 0;
+    for (const i of pending) {
+      if (c.keepClear[i] === 1) continue;
+      const x = i % grid.width;
+      const z = Math.floor(i / grid.width);
+      for (let dir = 0; dir < 4; dir++) {
+        const bx = x + DIRS_X[dir];
+        const bz = z + DIRS_Z[dir];
+        if (bx < 0 || bx >= grid.width || bz < 0 || bz >= grid.depth) continue;
+        const j = bz * grid.width + bx;
+        if (reached[j] === 1) continue;
+        if (c.reservedFaces[j * 4 + oppositeDir(dir)]) continue;
+        const rise = c.heights[j] - c.heights[i];
+        if (rise > bestRise) continue;
+        if (rise < bestRise) {
+          bestRise = rise;
+          bestCell = i;
+          bestDir = dir;
         }
       }
-      const key = tileKey(cx, topY, cz);
-      if (ctx.grid.tiles.has(key)) continue;
-      const railingChance = 0.45 * ctx.params.railings;
-      if (bestDrop >= 2 && decor(ctx, plot.hx + dx, topY, plot.hz + dz, SALT_RAILING) < railingChance) {
-        ctx.grid.tiles.set(key, { x: cx, y: topY, z: cz, tileId: 'railing', rotY: (bestFace + 2) % 4 });
-      } else {
-        ctx.grid.tiles.set(key, { x: cx, y: topY, z: cz, tileId: 'roof_slab', rotY: 0 });
+    }
+    if (bestCell < 0) return;
+    const bx = (bestCell % grid.width) + DIRS_X[bestDir];
+    const bz = Math.floor(bestCell / grid.width) + DIRS_Z[bestDir];
+    addLadder(ctx, bestCell % grid.width, Math.floor(bestCell / grid.width), bestDir);
+    const target = bz * grid.width + bx;
+    reached[target] = 1;
+    floodReach(ctx, reached, [target]);
+    pending = [];
+    for (let i = 0; i < n; i++) if (reached[i] === 0) pending.push(i);
+  }
+}
+
+/** Floods everything that can be walked to from the given cells. */
+function floodReach(ctx: GenCtx, reached: Uint8Array, queue: number[]): void {
+  const { grid, c } = ctx;
+  while (queue.length > 0) {
+    const i = queue.pop() as number;
+    const x = i % grid.width;
+    const z = Math.floor(i / grid.width);
+    for (let dir = 0; dir < 4; dir++) {
+      const bx = x + DIRS_X[dir];
+      const bz = z + DIRS_Z[dir];
+      if (bx < 0 || bx >= grid.width || bz < 0 || bz >= grid.depth) continue;
+      const j = bz * grid.width + bx;
+      if (reached[j] === 1) continue;
+      if (c.heights[j] - c.heights[i] <= CLIMB_LIMIT) {
+        reached[j] = 1;
+        queue.push(j);
       }
     }
   }
 }
 
 /**
- * A stepped dome cap on a roof. The engine has no dome mesh, so the cap is
- * two stacked roof slabs: a raised terrace with a smaller crown on top.
- */
-function addDome(ctx: GenCtx, plot: Plot): void {
-  if (ctx.params.domes <= 0) return;
-  if (decor(ctx, plot.hx, 5, plot.hz, SALT_DOME) > 0.18 * ctx.params.domes) return;
-  const topY = plot.baseY + plot.floors;
-  const cx = plot.x + Math.floor((plot.w - 1) / 2);
-  const cz = plot.z + Math.floor((plot.d - 1) / 2);
-  const baseKey = tileKey(cx, topY, cz);
-  if (ctx.grid.tiles.has(baseKey)) {
-    // A one-cell roof already carries its cornice, so the crown sits above it.
-    const crownKey = tileKey(cx, topY + 1, cz);
-    if (!ctx.grid.tiles.has(crownKey)) {
-      ctx.grid.tiles.set(crownKey, { x: cx, y: topY + 1, z: cz, tileId: 'roof_slab', rotY: 0 });
-    }
-    return;
-  }
-  ctx.grid.tiles.set(baseKey, { x: cx, y: topY, z: cz, tileId: 'roof_slab', rotY: 0 });
-  ctx.grid.tiles.set(tileKey(cx, topY + 1, cz), {
-    x: cx,
-    y: topY + 1,
-    z: cz,
-    tileId: 'roof_slab',
-    rotY: 0,
-  });
-}
-
-function outwardFaces(plot: Plot, dx: number, dz: number): number[] {  const out: number[] = [];
-  if (dx === 0) out.push(FACE_WEST);
-  if (dx === plot.w - 1) out.push(FACE_EAST);
-  if (dz === 0) out.push(FACE_NORTH);
-  if (dz === plot.d - 1) out.push(FACE_SOUTH);
-  return out;
-}
-
-/** How far the ground falls away from a cell in one direction. */
-function dropBeyond(ctx: GenCtx, cx: number, cz: number, face: number, topY: number): number {
-  const nx = cx + FACE_DX[face];
-  const nz = cz + FACE_DZ[face];
-  if (nx < 0 || nx >= ctx.grid.width || nz < 0 || nz >= ctx.grid.depth) return 99;
-  const i = nz * ctx.grid.width + nx;
-  const nTop = Math.max(ctx.c.baseHeight[i], ctx.tops[i]);
-  return topY - nTop;
-}
-
-/**
- * Attaches a stair or a ladder so the roof can be reached.
+ * Makes sure no cell is a dead end.
  *
- * Stairs only reach a few floors; anything taller gets a ladder. Both are
- * structural, so they come from the ordered stream.
+ * A pit between two tall walls cannot climb out, so it gets the shortest
+ * ladder out; when every wall face around it is taken, the pit floor is
+ * raised instead.
  */
-function attachAccess(ctx: GenCtx, plot: Plot): void {
-  const candidates: { x: number; z: number; face: number }[] = [];
-  for (let dz = 0; dz < plot.d; dz++) {
-    for (let dx = 0; dx < plot.w; dx++) {
-      const cx = plot.x + dx;
-      const cz = plot.z + dz;
-      for (const f of outwardFaces(plot, dx, dz)) {
-        const nx = cx + FACE_DX[f];
-        const nz = cz + FACE_DZ[f];
-        if (nx < 0 || nx >= ctx.grid.width || nz < 0 || nz >= ctx.grid.depth) continue;
-        const i = nz * ctx.grid.width + nx;
-        if (ctx.claimed[i] === 1) continue;
-        if (ctx.c.protectedWalkable[i] === 1) continue;
-        if (Math.abs(ctx.c.baseHeight[i] - plot.baseY) > 1) continue;
-        candidates.push({ x: nx, z: nz, face: f });
+function addEscapeLadders(ctx: GenCtx): void {
+  const { grid, c } = ctx;
+  const n = grid.width * grid.depth;
+  const escape = new Uint8Array(n);
+  const start = spawnCellIndex(ctx);
+  if (start < 0) return;
+  escape[start] = 1;
+  reverseFlood(ctx, escape, [start]);
+
+  let pending: number[] = [];
+  for (let i = 0; i < n; i++) if (escape[i] === 0) pending.push(i);
+
+  for (let guard = 0; guard < 400 && pending.length > 0; guard++) {
+    let bestRise = Number.POSITIVE_INFINITY;
+    let bestCell = -1;
+    let bestDir = 0;
+    let raise = -1;
+    for (const i of pending) {
+      const x = i % grid.width;
+      const z = Math.floor(i / grid.width);
+      let open = false;
+      for (let dir = 0; dir < 4; dir++) {
+        const bx = x + DIRS_X[dir];
+        const bz = z + DIRS_Z[dir];
+        if (bx < 0 || bx >= grid.width || bz < 0 || bz >= grid.depth) continue;
+        const j = bz * grid.width + bx;
+        if (escape[j] === 0) continue;
+        if (c.keepClear[i] === 1 || c.reservedFaces[j * 4 + oppositeDir(dir)]) {
+          if (c.keepClear[i] === 0) raise = i;
+          continue;
+        }
+        open = true;
+        const rise = c.heights[j] - c.heights[i];
+        if (rise > bestRise) continue;
+        if (rise < bestRise) {
+          bestRise = rise;
+          bestCell = i;
+          bestDir = dir;
+        }
+      }
+      if (!open && c.keepClear[i] === 0 && raise < 0) raise = i;
+    }
+    let freed = -1;
+    if (bestCell >= 0) {
+      addLadder(ctx, bestCell % grid.width, Math.floor(bestCell / grid.width), bestDir);
+      freed = bestCell;
+    } else if (raise >= 0) {
+      raisePit(ctx, raise);
+      freed = raise;
+    } else {
+      return;
+    }
+    escape[freed] = 1;
+    reverseFlood(ctx, escape, [freed]);
+    pending = [];
+    for (let i = 0; i < n; i++) if (escape[i] === 0) pending.push(i);
+  }
+}
+
+/** Cells from which the spawn can be reached (a reverse flood over legal moves). */
+function reverseFlood(ctx: GenCtx, escape: Uint8Array, queue: number[]): void {
+  const { grid, c } = ctx;
+  while (queue.length > 0) {
+    const b = queue.pop() as number;
+    const bx = b % grid.width;
+    const bz = Math.floor(b / grid.width);
+    for (let dir = 0; dir < 4; dir++) {
+      const ax = bx - DIRS_X[dir];
+      const az = bz - DIRS_Z[dir];
+      if (ax < 0 || ax >= grid.width || az < 0 || az >= grid.depth) continue;
+      const a = az * grid.width + ax;
+      if (escape[a] === 1) continue;
+      if (c.heights[b] - c.heights[a] <= CLIMB_LIMIT || ctx.ladderEdges.has(a * 4 + dir)) {
+        escape[a] = 1;
+        queue.push(a);
       }
     }
   }
-  if (candidates.length === 0) return;
-  const pick = candidates[ctx.rng.int(0, candidates.length - 1)];
-  const useStairs = plot.floors <= 3 && ctx.rng.chance(0.55 * ctx.params.stairs);
-  for (let s = 0; s < plot.floors; s++) {
-    const y = plot.baseY + s;
-    const key = tileKey(pick.x, y, pick.z);
-    if (ctx.grid.tiles.has(key)) continue;
-    ctx.grid.tiles.set(key, {
-      x: pick.x,
-      y,
-      z: pick.z,
-      tileId: useStairs ? 'stairs' : 'ladder',
-      rotY: pick.face,
-    });
-  }
 }
 
-/** The map-maker's "extra ladders" knob: decorative ladders past the useful ones. */
-function addExtraLadders(ctx: GenCtx, plots: Plot[]): void {
-  const wanted = Math.max(0, Math.round(ctx.params.ladders));
-  if (wanted === 0 || plots.length === 0) return;
-  const step = Math.max(1, Math.floor(plots.length / wanted));
+/**
+ * Lifts a pit cell whose wall faces are all taken to within climbing reach
+ * of its lowest escapable neighbour.
+ */
+function raisePit(ctx: GenCtx, i: number): void {
+  const { grid, c } = ctx;
+  const x = i % grid.width;
+  const z = Math.floor(i / grid.width);
+  let lowestExit = Number.POSITIVE_INFINITY;
+  for (let dir = 0; dir < 4; dir++) {
+    const bx = x + DIRS_X[dir];
+    const bz = z + DIRS_Z[dir];
+    if (bx < 0 || bx >= grid.width || bz < 0 || bz >= grid.depth) continue;
+    const j = bz * grid.width + bx;
+    lowestExit = Math.min(lowestExit, c.heights[j]);
+  }
+  if (!Number.isFinite(lowestExit)) return;
+  c.heights[i] = Math.max(c.heights[i], lowestExit - CLIMB_LIMIT);
+}
+
+/**
+ * The map-maker's "extra ladders" knob: decorative ladders past the useful
+ * ones.
+ */
+function addExtraLadders(ctx: GenCtx): void {
+  const { grid, c, params } = ctx;
+  const n = grid.width * grid.depth;
+  const wanted = Math.max(0, Math.round(params.ladders));
+  if (wanted === 0) return;
+  const order = ctx.rng.shuffle(Array.from({ length: n }, (_, i) => i));
   let placed = 0;
-  for (let i = 0; i < plots.length && placed < wanted; i += step) {
-    const plot = plots[i];
-    const cand = freeWallCell(ctx, plot);
-    if (!cand) continue;
-    for (let s = 0; s < plot.floors; s++) {
-      const y = plot.baseY + s;
-      const key = tileKey(cand.x, y, cand.z);
-      if (ctx.grid.tiles.has(key)) continue;
-      ctx.grid.tiles.set(key, { x: cand.x, y, z: cand.z, tileId: 'ladder', rotY: cand.face });
-    }
-    placed++;
+  for (const i of order) {
+    if (placed >= wanted) return;
+    if (c.keepClear[i] === 1) continue;
+    if (placeLadderOnFace(ctx, i, 3, 7)) placed++;
+  }
+
+  // A scaffold stands around a tall ladder, so only the high faces are
+  // worth one. The engine has no scaffold mesh, so a scaffold is a ladder
+  // with the poles and the planks it stands on.
+  const scaffolds = Math.round(wanted * 0.5 * params.scaffolds);
+  let built = 0;
+  for (const i of order) {
+    if (built >= scaffolds) return;
+    if (c.keepClear[i] === 1) continue;
+    if (placeLadderOnFace(ctx, i, 4, 7)) built++;
   }
 }
 
-/** A scaffold is a ladder plus a plank that hangs off the wall at the top. */
-function addScaffolds(ctx: GenCtx, plots: Plot[]): void {
-  if (ctx.params.scaffolds <= 0) return;
-  for (const plot of plots) {
-    if (decor(ctx, plot.hx, 2, plot.hz, SALT_PLANT) > 0.25 * ctx.params.scaffolds) continue;
-    const cand = freeWallCell(ctx, plot);
-    if (!cand) continue;
-    for (let s = 0; s < plot.floors; s++) {
-      const y = plot.baseY + s;
-      const key = tileKey(cand.x, y, cand.z);
-      if (ctx.grid.tiles.has(key)) continue;
-      ctx.grid.tiles.set(key, { x: cand.x, y, z: cand.z, tileId: 'ladder', rotY: cand.face });
+/**
+ * Hangs a ladder on the first free face of a cell whose wall stands between
+ * `minRise` and `maxRise` metres above it.
+ */
+function placeLadderOnFace(
+  ctx: GenCtx,
+  i: number,
+  minRise: number,
+  maxRise: number,
+): boolean {
+  const { grid, c } = ctx;
+  const x = i % grid.width;
+  const z = Math.floor(i / grid.width);
+  for (let dir = 0; dir < 4; dir++) {
+    const bx = x + DIRS_X[dir];
+    const bz = z + DIRS_Z[dir];
+    if (bx < 0 || bx >= grid.width || bz < 0 || bz >= grid.depth) continue;
+    const j = bz * grid.width + bx;
+    if (c.keepClear[j] === 1) continue;
+    if (c.reservedFaces[j * 4 + oppositeDir(dir)]) continue;
+    const rise = c.heights[j] - c.heights[i];
+    if (rise < minRise || rise > maxRise) continue;
+    addLadder(ctx, x, z, dir);
+    return true;
+  }
+  return false;
+}
+
+/** The cell the player starts from: the primary spawn of the place. */
+function spawnCellIndex(ctx: GenCtx): number {
+  const { grid, place } = ctx;
+  const spawn = place.zones.find((z) => z.kind === 'spawn_a') ?? place.zones[0];
+  if (!spawn) return Math.floor((grid.depth * grid.width) / 2);
+  const x = Math.max(0, Math.min(grid.width - 1, Math.round(spawn.x)));
+  const z = Math.max(0, Math.min(grid.depth - 1, Math.round(spawn.z)));
+  return z * grid.width + x;
+}
+
+// ---------------------------------------------------------------------------
+// The summit
+// ---------------------------------------------------------------------------
+
+/**
+ * Raises the summit into a solid platform with a guaranteed ladder on its
+ * south face, so a parkour run always has one reachable way up.
+ */
+function buildSummitPlatform(ctx: GenCtx): void {
+  const summit = ctx.place.zones.find((z) => z.kind === 'summit');
+  if (!summit) return;
+  const { grid, c } = ctx;
+  const { width, depth } = grid;
+  const sx = Math.round(summit.x);
+  const sz = Math.round(summit.z);
+  const summitIdx =
+    Math.min(width - 1, Math.max(0, sx)) + Math.min(depth - 1, Math.max(0, sz)) * width;
+  // The platform stands on the peak of the hill, never below it.
+  const targetTop = Math.max(3, Math.round(summit.y), c.heights[summitIdx]);
+
+  for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const px = sx + dx;
+      const pz = sz + dz;
+      if (px < 1 || px >= width - 1 || pz < 1 || pz >= depth - 1) continue;
+      const i = pz * width + px;
+      c.heights[i] = targetTop;
+      c.owners[i] = 0;
+      c.terrain[i] = Math.min(c.terrain[i], targetTop);
+      c.keepClear[i] = 1;
     }
-    const plankY = plot.baseY + plot.floors;
-    const plankKey = tileKey(cand.x, plankY, cand.z);
-    if (!ctx.grid.tiles.has(plankKey)) {
-      ctx.grid.tiles.set(plankKey, {
-        x: cand.x,
-        y: plankY,
-        z: cand.z,
-        tileId: 'roof_slab',
-        rotY: 0,
-      });
+  }
+
+  const ladX = Math.min(width - 2, Math.max(1, sx));
+  const ladZ = Math.min(depth - 2, sz + 2);
+  const bottom = c.heights[ladZ * width + ladX];
+  if (targetTop - bottom >= 1) {
+    const rotY = DIR_ROT_Y[DIR_NORTH];
+    for (let y = bottom; y < targetTop; y++) {
+      grid.tiles.set(tileKey(ladX, y, ladZ), { x: ladX, y, z: ladZ, tileId: 'ladder', rotY });
+    }
+    c.keepClear[ladZ * width + ladX] = 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Decoration
+// ---------------------------------------------------------------------------
+
+/** Scrub and planters: the "plants" knob. */
+function scatterPlants(ctx: GenCtx): void {
+  const { grid, c, params } = ctx;
+  for (let z = 1; z < grid.depth - 1; z++) {
+    for (let x = 1; x < grid.width - 1; x++) {
+      const idx = z * grid.width + x;
+      if (c.owners[idx] !== 0) continue;
+      if (c.keepClear[idx] === 1) continue;
+      if (c.protectedWalkable[idx] === 1) continue;
+      const zone = ctx.layout[idx];
+      const y = c.heights[idx];
+      if (grid.tiles.has(tileKey(x, y, z))) continue;
+      // Painted gardens and plazas get a thicket; open ground only a sprig.
+      const rate = zone === ZONE_GARDEN || zone === ZONE_PLAZA ? 0.3 : ctx.plantScatter;
+      if (decor(ctx, x, y, z, SALT_PLANT) > rate * params.plants) continue;
+      grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'obstacle', rotY: 0 });
     }
   }
 }
 
+/** Street lanterns: a post with a glowing head. */
+function scatterLanterns(ctx: GenCtx): void {
+  const { grid, c, params } = ctx;
+  if (params.lanterns <= 0) return;
+  for (const plot of ctx.plots) {
+    if (decor(ctx, plot.hx, 4, plot.hz, SALT_LANTERN) > 0.22 * params.lanterns) continue;
+    const cand = freeWallCell(ctx, plot);
+    if (!cand) continue;
+    const idx = cand.z * grid.width + cand.x;
+    const y = c.heights[idx];
+    if (grid.tiles.has(tileKey(cand.x, y, cand.z))) continue;
+    grid.tiles.set(tileKey(cand.x, y, cand.z), { x: cand.x, y, z: cand.z, tileId: 'block', rotY: 0 });
+    grid.tiles.set(tileKey(cand.x, y + 1, cand.z), {
+      x: cand.x,
+      y: y + 1,
+      z: cand.z,
+      tileId: 'window_block',
+      rotY: 0,
+    });
+    // The lamp post stands on the column, so the column grows with it.
+    c.heights[idx] = y + 2;
+    c.keepClear[idx] = 1;
+  }
+}
+
+/** A free cell next to a building, where a lamp post or a ladder can stand. */
 function freeWallCell(
   ctx: GenCtx,
   plot: Plot,
 ): { x: number; z: number; face: number } | null {
+  const { grid, c } = ctx;
   const candidates: { x: number; z: number; face: number }[] = [];
   for (let dz = 0; dz < plot.d; dz++) {
     for (let dx = 0; dx < plot.w; dx++) {
@@ -903,10 +1216,11 @@ function freeWallCell(
       for (const f of outwardFaces(plot, dx, dz)) {
         const nx = cx + FACE_DX[f];
         const nz = cz + FACE_DZ[f];
-        if (nx < 0 || nx >= ctx.grid.width || nz < 0 || nz >= ctx.grid.depth) continue;
-        const i = nz * ctx.grid.width + nx;
-        if (ctx.claimed[i] === 1) continue;
-        if (ctx.c.protectedWalkable[i] === 1) continue;
+        if (nx < 0 || nx >= grid.width || nz < 0 || nz >= grid.depth) continue;
+        const i = nz * grid.width + nx;
+        if (c.owners[i] !== 0) continue;
+        if (c.keepClear[i] === 1) continue;
+        if (c.protectedWalkable[i] === 1) continue;
         candidates.push({ x: nx, z: nz, face: f });
       }
     }
@@ -915,96 +1229,45 @@ function freeWallCell(
   return candidates[ctx.rng.int(0, candidates.length - 1)];
 }
 
-// ---------------------------------------------------------------------------
-// Decoration
-// ---------------------------------------------------------------------------
+function outwardFaces(plot: Plot, dx: number, dz: number): number[] {
+  const out: number[] = [];
+  if (dx === 0) out.push(FACE_WEST);
+  if (dx === plot.w - 1) out.push(FACE_EAST);
+  if (dz === 0) out.push(FACE_NORTH);
+  if (dz === plot.d - 1) out.push(FACE_SOUTH);
+  return out;
+}
 
 /** A crate on the roof of a building. */
-function scatterRoofCrate(ctx: GenCtx, plot: Plot): void {
-  if (decor(ctx, plot.hx, 3, plot.hz, SALT_CRATE) > ctx.preset.crateDensity) return;
-  const cx = plot.x + ctx.rng.int(0, plot.w - 1);
-  const cz = plot.z + ctx.rng.int(0, plot.d - 1);
-  const y = plot.baseY + plot.floors;
-  if (ctx.grid.tiles.has(tileKey(cx, y, cz))) return;
-  ctx.crates.push({ x: cx + 0.5, y, z: cz + 0.5 });
+function scatterRoofCrates(ctx: GenCtx): void {
+  const { grid, c, preset } = ctx;
+  for (const plot of ctx.plots) {
+    if (decor(ctx, plot.hx, 3, plot.hz, SALT_CRATE) > preset.crateDensity) continue;
+    const cx = plot.x + ctx.rng.int(0, plot.w - 1);
+    const cz = plot.z + ctx.rng.int(0, plot.d - 1);
+    const idx = cz * grid.width + cx;
+    if (c.owners[idx] === 0) continue;
+    const y = c.heights[idx];
+    if (grid.tiles.has(tileKey(cx, y, cz))) continue;
+    // The roof is the top of the column, so the crate rests on it.
+    ctx.crates.push({ x: cx + 0.5, y, z: cz + 0.5 });
+  }
 }
 
 /** Crates on open ground, where a survival run can actually pick them up. */
 function scatterGroundCrates(ctx: GenCtx): void {
-  const { width, depth } = ctx.grid;
-  const target = Math.round(width * depth * 0.004 * ctx.preset.crateDensity * 6);
+  const { grid, c, preset } = ctx;
+  const target = Math.round(grid.width * grid.depth * 0.004 * preset.crateDensity * 6);
   for (let i = 0; i < target; i++) {
-    const x = ctx.rng.int(1, width - 2);
-    const z = ctx.rng.int(1, depth - 2);
-    const idx = z * width + x;
-    if (ctx.claimed[idx] === 1) continue;
-    if (ctx.c.protectedWalkable[idx] === 1) continue;
-    if (ctx.tops[idx] > 0) continue;
+    const x = ctx.rng.int(1, grid.width - 2);
+    const z = ctx.rng.int(1, grid.depth - 2);
+    const idx = z * grid.width + x;
+    if (c.owners[idx] !== 0) continue;
+    if (c.protectedWalkable[idx] === 1) continue;
     if (decor(ctx, x, 0, z, SALT_CRATE) > 0.5) continue;
-    const y = ctx.c.baseHeight[idx];
-    if (ctx.grid.tiles.has(tileKey(x, y, z))) continue;
+    const y = c.heights[idx];
+    if (grid.tiles.has(tileKey(x, y, z))) continue;
     ctx.crates.push({ x: x + 0.5, y, z: z + 0.5 });
-  }
-}
-
-/** Scrub and planters: the "plants" knob. */
-function scatterPlants(ctx: GenCtx): void {
-  const { width, depth } = ctx.grid;
-  for (let z = 1; z < depth - 1; z++) {
-    for (let x = 1; x < width - 1; x++) {
-      const idx = z * width + x;
-      const zone = ctx.layout[idx];
-      if (ctx.claimed[idx] === 1 || ctx.tops[idx] > 0) continue;
-      if (ctx.c.protectedWalkable[idx] === 1) continue;
-      const y = ctx.c.baseHeight[idx];
-      if (ctx.grid.tiles.has(tileKey(x, y, z))) continue;
-      // Painted gardens and plazas get a thicket; open ground only a sprig.
-      const rate = zone === ZONE_GARDEN || zone === ZONE_PLAZA ? 0.3 : ctx.plantScatter;
-      if (decor(ctx, x, 0, z, SALT_PLANT) > rate * ctx.params.plants) continue;
-      ctx.grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'obstacle', rotY: 0 });
-    }
-  }
-}
-
-/** Street lanterns: a post with a glowing head. */
-function scatterLanterns(ctx: GenCtx, plots: Plot[]): void {
-  if (ctx.params.lanterns <= 0) return;
-  for (const plot of plots) {
-    if (decor(ctx, plot.hx, 4, plot.hz, SALT_LANTERN) > 0.22 * ctx.params.lanterns) continue;
-    const cand = freeWallCell(ctx, plot);
-    if (!cand) continue;
-    const y = ctx.c.baseHeight[cand.z * ctx.grid.width + cand.x];
-    const postKey = tileKey(cand.x, y, cand.z);
-    if (ctx.grid.tiles.has(postKey)) continue;
-    ctx.grid.tiles.set(postKey, { x: cand.x, y, z: cand.z, tileId: 'block', rotY: 0 });
-    const headKey = tileKey(cand.x, y + 1, cand.z);
-    if (!ctx.grid.tiles.has(headKey)) {
-      ctx.grid.tiles.set(headKey, { x: cand.x, y: y + 1, z: cand.z, tileId: 'window_block', rotY: 0 });
-    }
-  }
-}
-
-/**
- * Carves the map-maker's alleys: corridors through the city that no building
- * may occupy.
- */
-function carveAlleys(ctx: GenCtx, blocked: Uint8Array): void {
-  const count = Math.max(0, Math.round(ctx.params.alleys));
-  const { width, depth } = ctx.grid;
-  for (let i = 0; i < count; i++) {
-    const horizontal = ctx.rng.chance(0.5);
-    const wide = ctx.rng.chance(0.35) ? 1 : 0;
-    if (horizontal) {
-      const z = ctx.rng.int(2, depth - 3);
-      for (let x = 1; x < width - 1; x++) {
-        for (let dz = 0; dz <= wide; dz++) blocked[(z + dz) * width + x] = 1;
-      }
-    } else {
-      const x = ctx.rng.int(2, width - 3);
-      for (let z = 1; z < depth - 1; z++) {
-        for (let dx = 0; dx <= wide; dx++) blocked[z * width + (x + dx)] = 1;
-      }
-    }
   }
 }
 
@@ -1013,7 +1276,7 @@ function carveAlleys(ctx: GenCtx, blocked: Uint8Array): void {
 // ---------------------------------------------------------------------------
 
 function buildRoadFirstCity(ctx: GenCtx): void {
-  const { grid, params } = ctx;
+  const { grid } = ctx;
   const { width, depth } = grid;
   const wideRoad = new Uint8Array(width * depth);
 
@@ -1031,10 +1294,11 @@ function buildRoadFirstCity(ctx: GenCtx): void {
     }
   }
 
+  // The road slab lies on top of the terrain column it crosses.
   for (let z = 0; z < depth; z++) {
     for (let x = 0; x < width; x++) {
       if (wideRoad[z * width + x] !== 1) continue;
-      const y = ctx.c.baseHeight[z * width + x];
+      const y = ctx.c.heights[z * width + x];
       ctx.grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'road_cross', rotY: 0 });
     }
   }
@@ -1045,21 +1309,7 @@ function buildRoadFirstCity(ctx: GenCtx): void {
     if (wideRoad[i] === 1) blocked[i] = 1;
   }
   carveAlleys(ctx, blocked);
-
-  const plots: Plot[] = [];
-  const attempts = Math.max(4, Math.round(width * depth * params.density * 0.4));
-  for (let i = 0; i < attempts; i++) {
-    const w = ctx.rng.int(1, 3);
-    const d = ctx.rng.int(1, 3);
-    const x = ctx.rng.int(1, Math.max(1, width - w - 1));
-    const z = ctx.rng.int(1, Math.max(1, depth - d - 1));
-    const plot = planPlot(ctx, x, z, w, d, blocked);
-    if (!plot) continue;
-    plots.push(plot);
-    claimPlot(ctx, plot, blocked);
-  }
-
-  commitPlots(ctx, plots);
+  growPlots(ctx, blocked, 0.45);
 }
 
 // ---------------------------------------------------------------------------
@@ -1067,7 +1317,7 @@ function buildRoadFirstCity(ctx: GenCtx): void {
 // ---------------------------------------------------------------------------
 
 function buildMarketTerraces(ctx: GenCtx): void {
-  const { grid, params } = ctx;
+  const { grid, c } = ctx;
   const { width, depth } = grid;
 
   // Perimeter colonnade: an arch at the base of every border cell, a window
@@ -1076,46 +1326,35 @@ function buildMarketTerraces(ctx: GenCtx): void {
     for (let x = 0; x < width; x++) {
       const isBorder = x === 0 || x === width - 1 || z === 0;
       if (!isBorder) continue;
-      const baseY = ctx.c.baseHeight[z * width + x];
+      const idx = z * width + x;
+      const baseY = c.heights[idx];
       const archRot = z === 0 ? 0 : x === 0 ? 1 : 3;
-      ctx.grid.tiles.set(tileKey(x, baseY, z), { x, y: baseY, z, tileId: 'arch', rotY: archRot });
+      grid.tiles.set(tileKey(x, baseY, z), { x, y: baseY, z, tileId: 'arch', rotY: archRot });
       const upper = baseY + 1;
-      const hasWindow = (x + z + upper) % 2 === 1 && decor(ctx, x, upper, z, SALT_WINDOW) < params.windows;
-      ctx.grid.tiles.set(tileKey(x, upper, z), {
+      const hasWindow =
+        (x + z + upper) % 2 === 1 && decor(ctx, x, upper, z, SALT_WINDOW) < ctx.params.windows;
+      grid.tiles.set(tileKey(x, upper, z), {
         x,
         y: upper,
         z,
         tileId: hasWindow ? 'window_block' : 'block',
         rotY: archRot,
       });
+      c.heights[idx] = upper + 1;
+      c.keepClear[idx] = 1;
     }
   }
 
-  // Three north-south avenues with continuous stairs up every terrace jump.
+  // Three north-south avenues. The stairs that climb them are placed later,
+  // once the clearings have settled the ground.
   const leftAx = Math.max(3, Math.round(width * 0.19));
   const midAx = Math.round(width * 0.5);
   const rightAx = Math.min(width - 4, Math.round(width * 0.78));
   const streetCols = [leftAx, leftAx + 1, midAx - 1, midAx, rightAx, rightAx + 1];
-  for (let z = 2; z < depth - 1; z++) {
-    for (const x of streetCols) {
-      if (x <= 0 || x >= width - 1) continue;
-      const hCurr = ctx.c.baseHeight[z * width + x];
-      const hNext = ctx.c.baseHeight[(z - 1) * width + x];
-      if (hNext <= hCurr) continue;
-      const steps = hNext - hCurr;
-      for (let s = 0; s < steps; s++) {
-        const sz = z + (steps - 1 - s);
-        const sy = hCurr + s;
-        if (sz >= depth - 1) continue;
-        ctx.grid.tiles.set(tileKey(x, sy, sz), { x, y: sy, z: sz, tileId: 'stairs', rotY: 0 });
-      }
-    }
-  }
 
-  // Market houses and stalls between the avenues.
   const blocked = new Uint8Array(width * depth);
   for (let i = 0; i < blocked.length; i++) {
-    if (ctx.c.protectedWalkable[i] === 1) blocked[i] = 1;
+    if (c.protectedWalkable[i] === 1) blocked[i] = 1;
   }
   for (const x of streetCols) {
     for (let z = 0; z < depth; z++) blocked[z * width + x] = 1;
@@ -1125,24 +1364,8 @@ function buildMarketTerraces(ctx: GenCtx): void {
     blocked[z * width + (width - 1)] = 1;
   }
   for (let x = 0; x < width; x++) blocked[x] = 1;
-  for (const x of streetCols) {
-    for (let z = 0; z < depth; z++) blocked[z * width + x] = 1;
-  }
 
-  const plots: Plot[] = [];
-  const attempts = Math.max(4, Math.round(width * depth * params.density * 0.42));
-  for (let i = 0; i < attempts; i++) {
-    const w = ctx.rng.int(1, 3);
-    const d = ctx.rng.int(1, 3);
-    const x = ctx.rng.int(1, Math.max(1, width - w - 1));
-    const z = ctx.rng.int(1, Math.max(1, depth - d - 1));
-    const plot = planPlot(ctx, x, z, w, d, blocked);
-    if (!plot) continue;
-    plots.push(plot);
-    claimPlot(ctx, plot, blocked);
-  }
-
-  commitPlots(ctx, plots);
+  growPlots(ctx, blocked, 0.45);
 }
 
 // ---------------------------------------------------------------------------
@@ -1150,7 +1373,7 @@ function buildMarketTerraces(ctx: GenCtx): void {
 // ---------------------------------------------------------------------------
 
 function buildGeneralsValley(ctx: GenCtx): void {
-  const { grid, params } = ctx;
+  const { grid, c, params } = ctx;
   const { width, depth } = grid;
   // Armour needs clear ground, so the valley stays free of street planting.
   ctx.plantScatter = 0;
@@ -1161,14 +1384,15 @@ function buildGeneralsValley(ctx: GenCtx): void {
   const highway = new Uint8Array(width * depth);
   for (let z = 0; z < depth; z++) {
     for (let x = 0; x < width; x++) {
-      if (ctx.c.roadMask[z * width + x] !== 1) continue;
+      if (c.roadMask[z * width + x] !== 1) continue;
       for (let dz = -2; dz <= 2; dz++) {
         for (let dx = -2; dx <= 2; dx++) {
           const nx = x + dx;
           const nz = z + dz;
           if (nx < 1 || nx >= width - 1 || nz < 1 || nz >= depth - 1) continue;
           if (Math.abs(dx) <= 1 && Math.abs(dz) <= 1) {
-            ctx.grid.tiles.set(tileKey(nx, 0, nz), { x: nx, y: 0, z: nz, tileId: 'road_cross', rotY: 0 });
+            const y = c.heights[nz * width + nx];
+            grid.tiles.set(tileKey(nx, y, nz), { x: nx, y, z: nz, tileId: 'road_cross', rotY: 0 });
           } else if (Math.abs(dx) + Math.abs(dz) <= 2) {
             highway[nz * width + nx] = 1;
           }
@@ -1179,7 +1403,7 @@ function buildGeneralsValley(ctx: GenCtx): void {
 
   const blocked = new Uint8Array(width * depth);
   for (let i = 0; i < blocked.length; i++) {
-    if (ctx.c.protectedWalkable[i] === 1) blocked[i] = 1;
+    if (c.protectedWalkable[i] === 1) blocked[i] = 1;
     if (highway[i] === 1) blocked[i] = 1;
   }
 
@@ -1229,10 +1453,11 @@ function buildGeneralsValley(ctx: GenCtx): void {
     const ox = ctx.rng.int(6, width - 7);
     const oz = ctx.rng.int(6, depth - 7);
     const idx = oz * width + ox;
-    if (ctx.c.protectedWalkable[idx] === 1 || highway[idx] === 1) continue;
-    if (ctx.claimed[idx] === 1 || ctx.tops[idx] > 0) continue;
+    if (c.protectedWalkable[idx] === 1 || highway[idx] === 1) continue;
+    if (c.owners[idx] !== 0) continue;
     if (tooCloseToZone(ctx, ox, oz)) continue;
-    ctx.grid.tiles.set(tileKey(ox, 0, oz), { x: ox, y: 0, z: oz, tileId: 'obstacle', rotY: ctx.rng.int(0, 1) });
+    const y = c.heights[idx];
+    grid.tiles.set(tileKey(ox, y, oz), { x: ox, y, z: oz, tileId: 'obstacle', rotY: ctx.rng.int(0, 1) });
   }
 }
 
@@ -1281,13 +1506,13 @@ function mirrorPlotZ(plot: Plot, depth: number): { x: number; z: number; w: numb
  * the ground beyond stays open for building.
  */
 function buildLaneMap(ctx: GenCtx): void {
-  const { grid, params } = ctx;
+  const { grid, c, params } = ctx;
   const { width, depth } = grid;
   ctx.plantScatter = 0;
 
   const center = new Uint8Array(width * depth);
   for (let i = 0; i < center.length; i++) {
-    if (ctx.c.roadMask[i] === 1) center[i] = 1;
+    if (c.roadMask[i] === 1) center[i] = 1;
   }
   const dist = distanceField(center, width, depth);
 
@@ -1295,20 +1520,20 @@ function buildLaneMap(ctx: GenCtx): void {
     for (let x = 0; x < width; x++) {
       const idx = z * width + x;
       if (dist[idx] < 0.5) continue;
-      const y = ctx.c.baseHeight[idx];
+      const y = c.heights[idx];
       if (dist[idx] <= 2.2 && dist[idx] >= 1.5) {
         // Tower pad right beside the lane.
         if (decor(ctx, x, y, z, SALT_WALL) < 0.35) {
-          ctx.grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'tower_pad', rotY: 0 });
+          grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'tower_pad', rotY: 0 });
         }
       } else if (dist[idx] <= 3.4 && dist[idx] >= 2.4) {
         // Broken channel wall.
         if (decor(ctx, x, y, z, SALT_WALL) < 0.3) {
-          ctx.grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'wall', rotY: ctx.rng.int(0, 1) });
+          grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'wall', rotY: ctx.rng.int(0, 1) });
         }
       } else if (dist[idx] > 4.5 && decor(ctx, x, y, z, SALT_WALL) < params.density * 0.25) {
         // Sparse ruins in the open ground behind the channel.
-        ctx.grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'obstacle', rotY: ctx.rng.int(0, 3) });
+        grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'obstacle', rotY: ctx.rng.int(0, 3) });
       }
     }
   }
@@ -1319,7 +1544,7 @@ function buildLaneMap(ctx: GenCtx): void {
 // ---------------------------------------------------------------------------
 
 function buildOpenSurvivalField(ctx: GenCtx): void {
-  const { grid, params } = ctx;
+  const { grid, c, params } = ctx;
   const { width, depth } = grid;
 
   // The clearing the player starts in stays open.
@@ -1337,11 +1562,11 @@ function buildOpenSurvivalField(ctx: GenCtx): void {
       const x = Math.max(1, Math.min(width - 2, cx + ctx.rng.int(-1, 1)));
       const z = Math.max(1, Math.min(depth - 2, cz + ctx.rng.int(-1, 1)));
       const idx = z * width + x;
-      if (ctx.c.protectedWalkable[idx] === 1) continue;
-      const y = ctx.c.baseHeight[idx];
-      if (ctx.grid.tiles.has(tileKey(x, y, z))) continue;
+      if (c.protectedWalkable[idx] === 1) continue;
+      const y = c.heights[idx];
+      if (grid.tiles.has(tileKey(x, y, z))) continue;
       const tall = decor(ctx, x, y, z, SALT_WALL) < 0.3;
-      ctx.grid.tiles.set(tileKey(x, y, z), {
+      grid.tiles.set(tileKey(x, y, z), {
         x,
         y,
         z,
@@ -1354,13 +1579,13 @@ function buildOpenSurvivalField(ctx: GenCtx): void {
   // A broken perimeter wall keeps the survivors inside the basin.
   for (let i = 0; i < width; i++) {
     if (i % 5 === 0) continue;
-    ctx.grid.tiles.set(tileKey(i, 0, 0), { x: i, y: 0, z: 0, tileId: 'wall', rotY: 0 });
-    ctx.grid.tiles.set(tileKey(i, 0, depth - 1), { x: i, y: 0, z: depth - 1, tileId: 'wall', rotY: 0 });
+    placeWall(ctx, i, 0);
+    placeWall(ctx, i, depth - 1);
   }
   for (let j = 0; j < depth; j++) {
     if (j % 5 === 0) continue;
-    ctx.grid.tiles.set(tileKey(0, 0, j), { x: 0, y: 0, z: j, tileId: 'wall', rotY: 1 });
-    ctx.grid.tiles.set(tileKey(width - 1, 0, j), { x: width - 1, y: 0, z: j, tileId: 'wall', rotY: 1 });
+    placeWall(ctx, 0, j);
+    placeWall(ctx, width - 1, j);
   }
 
   // Supply crates out in the open.
@@ -1369,10 +1594,18 @@ function buildOpenSurvivalField(ctx: GenCtx): void {
     const x = ctx.rng.int(2, width - 3);
     const z = ctx.rng.int(2, depth - 3);
     const idx = z * width + x;
-    if (ctx.c.protectedWalkable[idx] === 1) continue;
-    if (ctx.grid.tiles.has(tileKey(x, ctx.c.baseHeight[idx], z))) continue;
-    ctx.crates.push({ x: x + 0.5, y: ctx.c.baseHeight[idx], z: z + 0.5 });
+    if (c.protectedWalkable[idx] === 1) continue;
+    const y = c.heights[idx];
+    if (grid.tiles.has(tileKey(x, y, z))) continue;
+    ctx.crates.push({ x: x + 0.5, y, z: z + 0.5 });
   }
+}
+
+function placeWall(ctx: GenCtx, x: number, z: number): void {
+  const { grid, c } = ctx;
+  const idx = z * grid.width + x;
+  const y = c.heights[idx];
+  grid.tiles.set(tileKey(x, y, z), { x, y, z, tileId: 'wall', rotY: 0 });
 }
 
 // ---------------------------------------------------------------------------
@@ -1402,8 +1635,8 @@ function buildArenaSymmetric(ctx: GenCtx): void {
   for (let i = 0; i < attempts; i++) {
     const w = ctx.rng.int(1, 3);
     const d = ctx.rng.int(1, 3);
-    let x = ctx.rng.int(1, Math.max(1, width - w - 1));
-    let z = ctx.rng.int(1, Math.max(1, depth - d - 1));
+    const x = ctx.rng.int(1, Math.max(1, width - w - 1));
+    const z = ctx.rng.int(1, Math.max(1, depth - d - 1));
     if (symmetry === 'mirror-x' && x + w > Math.floor(width / 2)) continue;
     if (symmetry === 'mirror-z' && z + d > Math.floor(depth / 2)) continue;
     const plot = planPlot(ctx, x, z, w, d, blocked);
@@ -1512,44 +1745,120 @@ function detectSymmetry(place: PlaceDefinition): 'none' | 'mirror-x' | 'mirror-z
 }
 
 // ---------------------------------------------------------------------------
-// The parkour summit
+// Roof details
 // ---------------------------------------------------------------------------
 
 /**
- * Raises the summit into a solid platform with a guaranteed ladder on its
- * south face, so a parkour run always has one reachable way up.
+ * The pieces that stand on a roof.
+ *
+ * A dome is a single cap that rests on the roof deck; it never stacks a
+ * second cap above the first. A railing guards a roof edge that drops away
+ * sharply, and it stands on the deck rather than floating over it.
  */
-function buildSummitPlatform(ctx: GenCtx): void {
-  const summit = ctx.place.zones.find((z) => z.kind === 'summit');
-  if (!summit) return;
-  const { grid, c } = ctx;
-  const { width, depth } = grid;
-  const sx = Math.round(summit.x);
-  const sz = Math.round(summit.z);
-  const targetTop = Math.max(3, Math.round(summit.y));
-
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      const px = sx + dx;
-      const pz = sz + dz;
-      if (px < 1 || px >= width - 1 || pz < 1 || pz >= depth - 1) continue;
-      const baseY = c.baseHeight[pz * width + px];
-      for (let y = baseY; y < targetTop; y++) {
-        grid.tiles.set(tileKey(px, y, pz), { x: px, y, z: pz, tileId: 'block', rotY: 0 });
+function addRoofDetails(ctx: GenCtx): void {
+  const { grid, c, params } = ctx;
+  for (const plot of ctx.plots) {
+    if (params.domes > 0 && decor(ctx, plot.hx, 5, plot.hz, SALT_DOME) <= 0.18 * params.domes) {
+      const cx = plot.x + Math.floor((plot.w - 1) / 2);
+      const cz = plot.z + Math.floor((plot.d - 1) / 2);
+      const idx = cz * grid.width + cx;
+      const y = c.heights[idx];
+      if (!grid.tiles.has(tileKey(cx, y, cz))) {
+        grid.tiles.set(tileKey(cx, y, cz), { x: cx, y, z: cz, tileId: 'roof_slab', rotY: 0 });
       }
-      for (let y = targetTop; y < grid.maxHeight + 4; y++) {
-        grid.tiles.delete(tileKey(px, y, pz));
+    }
+    if (params.railings <= 0) continue;
+    for (let dz = 0; dz < plot.d; dz++) {
+      for (let dx = 0; dx < plot.w; dx++) {
+        const cx = plot.x + dx;
+        const cz = plot.z + dz;
+        const faces = outwardFaces(plot, dx, dz);
+        if (faces.length === 0) continue;
+        const idx = cz * grid.width + cx;
+        const y = c.heights[idx];
+        let bestFace = faces[0];
+        let bestDrop = Number.NEGATIVE_INFINITY;
+        for (const f of faces) {
+          const drop = dropBeyond(ctx, cx, cz, f, y);
+          if (drop > bestDrop) {
+            bestDrop = drop;
+            bestFace = f;
+          }
+        }
+        if (bestDrop < 2) continue;
+        if (decor(ctx, plot.hx + dx, y, plot.hz + dz, SALT_RAILING) > 0.45 * params.railings) {
+          continue;
+        }
+        if (grid.tiles.has(tileKey(cx, y, cz))) continue;
+        grid.tiles.set(tileKey(cx, y, cz), {
+          x: cx,
+          y,
+          z: cz,
+          tileId: 'railing',
+          rotY: (bestFace + 2) % 4,
+        });
       }
-      ctx.tops[pz * width + px] = targetTop;
     }
   }
+}
 
-  const ladX = sx;
-  const ladZ = Math.min(depth - 2, sz + 2);
-  const ladBase = c.baseHeight[ladZ * width + ladX];
-  for (let y = ladBase; y < targetTop; y++) {
-    grid.tiles.delete(tileKey(ladX, y, ladZ));
-    grid.tiles.set(tileKey(ladX, y, ladZ), { x: ladX, y, z: ladZ, tileId: 'ladder', rotY: 0 });
+/** How far the ground falls away from a cell in one direction. */
+function dropBeyond(ctx: GenCtx, cx: number, cz: number, face: number, topY: number): number {
+  const { grid, c } = ctx;
+  const nx = cx + FACE_DX[face];
+  const nz = cz + FACE_DZ[face];
+  if (nx < 0 || nx >= grid.width || nz < 0 || nz >= grid.depth) return 99;
+  return topY - c.heights[nz * grid.width + nx];
+}
+
+/**
+ * The stairs that climb the market's avenues.
+ *
+ * Every terrace jump on an avenue gets a flight, so the market can always be
+ * walked up from the street.
+ */
+function placeMarketStairs(ctx: GenCtx): void {
+  const { grid, c } = ctx;
+  const { width, depth } = grid;
+  const leftAx = Math.max(3, Math.round(width * 0.19));
+  const midAx = Math.round(width * 0.5);
+  const rightAx = Math.min(width - 4, Math.round(width * 0.78));
+  const streetCols = [leftAx, leftAx + 1, midAx - 1, midAx, rightAx, rightAx + 1];
+  for (const x of streetCols) {
+    if (x <= 0 || x >= width - 1) continue;
+    for (let z = 2; z < depth - 1; z++) {
+      const idx = z * width + x;
+      if (c.heights[idx - width] <= c.heights[idx]) continue;
+      tryStair(ctx, x, z, DIR_NORTH);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Alleys
+// ---------------------------------------------------------------------------
+
+/**
+ * Carves the map-maker's alleys: corridors through the city that no building
+ * may occupy.
+ */
+function carveAlleys(ctx: GenCtx, blocked: Uint8Array): void {
+  const count = Math.max(0, Math.round(ctx.params.alleys));
+  const { width, depth } = ctx.grid;
+  for (let i = 0; i < count; i++) {
+    const horizontal = ctx.rng.chance(0.5);
+    const wide = ctx.rng.chance(0.35) ? 1 : 0;
+    if (horizontal) {
+      const z = ctx.rng.int(2, depth - 3);
+      for (let x = 1; x < width - 1; x++) {
+        for (let dz = 0; dz <= wide; dz++) blocked[(z + dz) * width + x] = 1;
+      }
+    } else {
+      const x = ctx.rng.int(2, width - 3);
+      for (let z = 1; z < depth - 1; z++) {
+        for (let dx = 0; dx <= wide; dx++) blocked[z * width + (x + dx)] = 1;
+      }
+    }
   }
 }
 
@@ -1593,9 +1902,10 @@ function distanceField(mask: Uint8Array, width: number, depth: number): Float32A
   return dist;
 }
 
-function carveZoneClearings(grid: WorldTileGrid, place: PlaceDefinition, c: ConstraintGrid): void {
-  for (const zDef of place.zones) {
-    // Keep summit raised platform intact!
+function carveZoneClearings(ctx: GenCtx): void {
+  const { grid, c } = ctx;
+  for (const zDef of ctx.place.zones) {
+    // Keep the summit's raised platform intact.
     if (zDef.kind === 'summit') continue;
     const r = Math.max(1, Math.floor(zDef.radius));
     const cx = Math.round(zDef.x);
@@ -1605,11 +1915,18 @@ function carveZoneClearings(grid: WorldTileGrid, place: PlaceDefinition, c: Cons
         const x = cx + dx;
         const z = cz + dz;
         if (x < 0 || x >= grid.width || z < 0 || z >= grid.depth) continue;
-        const baseY = c.baseHeight[z * grid.width + x];
-        for (let y = baseY; y < grid.maxHeight + 4; y++) {
-          const existing = grid.tiles.get(tileKey(x, y, z));
-          if (existing?.tileId === 'road_cross' || existing?.tileId === 'road_straight') continue;
+        const idx = z * grid.width + x;
+        const road = grid.tiles.get(tileKey(x, c.heights[idx], z));
+        const isRoad = road?.tileId === 'road_cross' || road?.tileId === 'road_straight';
+        // The clearing is cut back to the bare ground.
+        for (let y = c.terrain[idx]; y < grid.maxHeight + 4; y++) {
           grid.tiles.delete(tileKey(x, y, z));
+        }
+        c.heights[idx] = c.terrain[idx];
+        c.owners[idx] = 0;
+        // The road stays, it only follows the ground down.
+        if (isRoad && road) {
+          grid.tiles.set(tileKey(x, c.terrain[idx], z), road);
         }
       }
     }

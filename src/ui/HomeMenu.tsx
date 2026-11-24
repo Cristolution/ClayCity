@@ -25,6 +25,10 @@ interface HomeMenuProps {
   /** The map maker's parameters for the place being configured. */
   placeParams: PlaceParams;
   onChangePlaceParams: (next: { seed: number; params: PlaceParams }) => void;
+  /** Opens the path painter, for the modes that play on a drawn line. */
+  onOpenPainter: () => void;
+  /** True when a path has already been drawn for this place. */
+  hasDrawnPath: boolean;
   onOpenCatalog: () => void;
   onOpenEditor: () => void;
   onOpenLan: () => void;
@@ -62,6 +66,8 @@ export function HomeMenu({
   onChangeSeed,
   placeParams,
   onChangePlaceParams,
+  onOpenPainter,
+  hasDrawnPath,
   onOpenCatalog,
   onOpenEditor,
   onOpenLan,
@@ -360,6 +366,19 @@ export function HomeMenu({
             </div>
 
             <div className="mt-5 border-t border-[#222526]/10 pt-4 dark:border-[#EAE8E3]/12">
+              {(activeGame.id === 'racing' || activeGame.id === 'tower_defense') && (
+                <button
+                  onClick={onOpenPainter}
+                  className="mb-2 flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-medium text-[#222526] transition hover:bg-[#222526]/6 dark:text-[#EAE8E3] dark:hover:bg-[#EAE8E3]/8"
+                >
+                  <span>
+                    {activeGame.id === 'racing' ? 'Draw the Circuit' : 'Draw the Creep Lane'}
+                  </span>
+                  <span className="text-xs text-[#686661] dark:text-[#A1A6B3]">
+                    {hasDrawnPath ? 'Edit your line' : 'Draw your own line'}
+                  </span>
+                </button>
+              )}
               <button
                 onClick={() => setMapMakerOpen((v) => !v)}
                 className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-medium text-[#222526] transition hover:bg-[#222526]/6 dark:text-[#EAE8E3] dark:hover:bg-[#EAE8E3]/8"

@@ -2,6 +2,7 @@ import { defaultRegistry } from '../../core/data_registry.ts';
 import type { GameContext, GameMode } from '../../core/game_mode.ts';
 import { clamp } from '../../core/math.ts';
 import type { EngineEvent, GameModeManifest, Vec3 } from '../../core/types.ts';
+import { toTrackDefinition } from '../../gen/path_draw.ts';
 import { getSupportYAt } from '../../sim/physics.ts';
 import {
   buildTrackSpline,
@@ -64,9 +65,19 @@ export class RacingGameMode implements GameMode {
     this.racers = [];
     this.startPositions = [];
 
-    this.trackDef =
-      findTrackDefinition(ctx.world.placeId) ??
-      fallbackTrackDefinition(ctx.world, ctx.world.placeId, ctx.world.paths[0] ?? []);
+    // A circuit the player drew wins over the authored one: the drawn line
+    // is the track they meant to drive.
+    const drawn = ctx.world.customPath;
+    this.trackDef = drawn && drawn.length >= 3
+      ? toTrackDefinition(drawn, {
+          id: `${ctx.world.placeId}_drawn`,
+          name: `${ctx.world.placeName} Circuit`,
+          blurb: 'A circuit drawn by hand.',
+          width: 10,
+          groundY: (x, z) => getSupportYAt(ctx.world, x, z, 6),
+        })
+      : findTrackDefinition(ctx.world.placeId) ??
+        fallbackTrackDefinition(ctx.world, ctx.world.placeId, ctx.world.paths[0] ?? []);
     this.track = buildTrackSpline(this.trackDef, (x, z) =>
       getSupportYAt(ctx.world, x, z, 6),
     );
