@@ -103,8 +103,11 @@ export function setupClayLighting(
   sun.shadow.camera.bottom = -d;
   sun.shadow.camera.near = 2;
   sun.shadow.camera.far = 175;
-  sun.shadow.bias = -0.00035;
-  sun.shadow.normalBias = 0.025;
+  // The road tarmac is a six-centimetre slab, and the shadow map is now
+  // about six centimetres a texel, so the surface shadowed itself into a
+  // dither. A larger normal bias pushes the sample off the surface.
+  sun.shadow.bias = -0.0006;
+  sun.shadow.normalBias = 0.09;
   sun.shadow.radius = 2.0;
   scene.add(sun);
   scene.add(sun.target);
