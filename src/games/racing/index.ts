@@ -68,6 +68,16 @@ export class RacingGameMode implements GameMode {
     // A circuit the player drew wins over the authored one: the drawn line
     // is the track they meant to drive.
     const drawn = ctx.world.customPath;
+    // The place's own street network, when it closes back on itself, is the
+    // best circuit the town has: the road tiles are already laid along it.
+    // The authored track files were drawn against a much larger map than the
+    // generator produces, so they ran across open ground beside the city.
+    const placePath = ctx.world.paths[0] ?? [];
+    const first = placePath[0];
+    const last = placePath[placePath.length - 1];
+    const placeIsLoop =
+      placePath.length >= 4 && !!first && !!last && Math.hypot(first.x - last.x, first.y - last.y) < 2;
+
     this.trackDef = drawn && drawn.length >= 3
       ? toTrackDefinition(drawn, {
           id: `${ctx.world.placeId}_drawn`,
@@ -76,8 +86,10 @@ export class RacingGameMode implements GameMode {
           width: 10,
           groundY: (x, z) => getSupportYAt(ctx.world, x, z, 6),
         })
-      : findTrackDefinition(ctx.world.placeId) ??
-        fallbackTrackDefinition(ctx.world, ctx.world.placeId, ctx.world.paths[0] ?? []);
+      : placeIsLoop
+        ? fallbackTrackDefinition(ctx.world, ctx.world.placeId, placePath)
+        : findTrackDefinition(ctx.world.placeId) ??
+          fallbackTrackDefinition(ctx.world, ctx.world.placeId, placePath);
     this.track = buildTrackSpline(this.trackDef, (x, z) =>
       getSupportYAt(ctx.world, x, z, 6),
     );

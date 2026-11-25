@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { GearDefinition, Vec3 } from '../core/types.ts';
 import { clayParts, type ClayParts } from './kit_mesh.ts';
 import { ClayMaterialLibrary } from './materials.ts';
@@ -330,7 +331,68 @@ function buildGun(gearId: string, parts: ClayParts): THREE.Group {
     }
   }
 
-  return g;
+  return mergeGearGroup(g);
+}
+
+/**
+ * Merges the pieces of a gun per clay.
+ *
+ * Every gun is a handful of boxes and cylinders that never move relative to
+ * each other, so they can share one mesh per material. A rifle drops from
+ * thirteen meshes to five, and the draw calls stop scaling with the detail.
+ */
+function mergeGearGroup(group: THREE.Group): THREE.Group {
+  const bins = new Map<THREE.Material, THREE.Mesh[]>();
+  const originals: THREE.Mesh[] = [];
+  for (const child of [...group.children]) {
+    if (!(child instanceof THREE.Mesh)) continue;
+    if (Array.isArray(child.material)) continue;
+    let bin = bins.get(child.material);
+    if (!bin) {
+      bin = [];
+      bins.set(child.material, bin);
+    }
+    bin.push(child);
+    originals.push(child);
+  }
+  if (originals.length === 0) return group;
+
+  const prepared: THREE.BufferGeometry[][] = [];
+  for (const bin of bins.values()) {
+    prepared.push(
+      bin.map((mesh) => {
+        mesh.updateMatrix();
+        const geo = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        geo.applyMatrix4(mesh.matrix);
+        return geo;
+      }),
+    );
+  }
+
+  const merged: THREE.BufferGeometry[] = [];
+  for (const geos of prepared) {
+    const result = mergeGeometries(geos, false);
+    if (!result) {
+      for (const list of prepared) {
+        for (const geo of list) geo.dispose();
+      }
+      return group;
+    }
+    merged.push(result);
+  }
+
+  for (const child of originals) group.remove(child);
+  let index = 0;
+  for (const [material, bin] of bins) {
+    const mesh = new THREE.Mesh(merged[index], material);
+    mesh.castShadow = bin.some((m) => m.castShadow);
+    mesh.receiveShadow = bin.some((m) => m.receiveShadow);
+    group.add(mesh);
+    for (const geo of prepared[index]) geo.dispose();
+    for (const child of bin) child.geometry.dispose();
+    index++;
+  }
+  return group;
 }
 
 export function buildGearMesh(gear: GearDefinition, materials: ClayMaterialLibrary): THREE.Group {
@@ -352,7 +414,7 @@ export function buildGearMesh(gear: GearDefinition, materials: ClayMaterialLibra
     ricasso.position.y = 0.16;
     g.add(hilt, guard, ricasso, blade);
     g.rotation.x = Math.PI / 2;
-    return g;
+    return mergeGearGroup(g);
   }
 
   if (gear.id === 'grenade') {
@@ -366,201 +428,384 @@ export function buildGearMesh(gear: GearDefinition, materials: ClayMaterialLibra
     lever.name = 'Accent';
     lever.position.set(0.05, 0.09, 0);
     g.add(body, ring, lever);
-    return g;
+    return mergeGearGroup(g);
   }
 
   return buildGun(gear.id, parts);
 }
 
-interface TracerEffect {
-  line: THREE.Line;
-  ttl: number;
-}
+/**
+ * The pool sizes.
+ *
+ * Seven AI actors on the fastest gun fire about a hundred shots a second, and
+ * a shot leaves a tracer alive for 85 ms, a flash for 55 ms and up to six
+ * sparks for 240 ms, so the pools are sized for that worst case with room for
+ * a burst on top.
+ */
+const TRACER_POOL_SIZE = 160;
+const FLASH_POOL_SIZE = 96;
+const SPARK_POOL_SIZE = 384;
+const PULSE_POOL_SIZE = 48;
 
-interface PulseEffect {
-  mesh: THREE.Mesh;
+const TRACER_TTL = 0.085;
+const FLASH_TTL = 0.055;
+const SPARK_TTL = 0.24;
+const PULSE_TTL = 0.32;
+
+const TRACER_OPACITY = 0.92;
+const FLASH_OPACITY = 0.95;
+const SPARK_OPACITY = 0.9;
+const PULSE_OPACITY = 0.75;
+
+interface EffectBase {
+  /** The pooled object that lives in the scene. */
+  obj: THREE.Object3D;
+  /** The geometry the object draws; the pool owns it. */
+  geo: THREE.BufferGeometry;
+  /** The per-object colour. Its alpha carries the fade. */
+  color: THREE.BufferAttribute;
+  /** The pool slot this effect came from. */
+  slot: number;
   ttl: number;
   maxTtl: number;
+}
+
+interface TracerEffect extends EffectBase {
+  obj: THREE.Line;
+}
+
+interface PulseEffect extends EffectBase {
+  obj: THREE.Mesh;
   maxScale: number;
 }
 
-interface FlashEffect {
-  mesh: THREE.Mesh;
-  ttl: number;
-  maxTtl: number;
+interface FlashEffect extends EffectBase {
+  obj: THREE.Mesh;
 }
 
-interface SparkEffect {
-  mesh: THREE.Mesh;
+interface SparkEffect extends EffectBase {
+  obj: THREE.Mesh;
   vx: number;
   vy: number;
   vz: number;
-  ttl: number;
-  maxTtl: number;
+}
+
+/**
+ * A fixed set of objects that are handed out on demand and taken back when
+ * their effect ends.
+ *
+ * Everything a shot needs is built once, when the pool is made: the geometry
+ * is mutated in place and the colour rides in the vertex buffer, so a shot
+ * never allocates a geometry, a material or a shader program.
+ */
+class EffectPool<E extends EffectBase> {
+  /** The effects that are alive right now. */
+  readonly live: E[] = [];
+  private readonly entries: E[] = [];
+  private readonly free: number[] = [];
+
+  constructor(size: number, create: (slot: number) => E) {
+    for (let slot = 0; slot < size; slot++) {
+      const e = create(slot);
+      e.slot = slot;
+      e.obj.visible = false;
+      // The pooled geometry is mutated in place, so its bounds go stale.
+      e.obj.frustumCulled = false;
+      this.entries.push(e);
+      this.free.push(slot);
+    }
+  }
+
+  /**
+   * Takes a free effect. If the pool is empty the effect closest to its end
+   * is recycled, so a burst never drops a shot and never grows the pool.
+   */
+  acquire(): E {
+    const slot = this.free.pop();
+    let e: E;
+    if (slot !== undefined) {
+      e = this.entries[slot];
+    } else {
+      e = this.live.reduce((a, b) => (a.ttl <= b.ttl ? a : b));
+      this.live.splice(this.live.indexOf(e), 1);
+    }
+    e.obj.visible = true;
+    this.live.push(e);
+    return e;
+  }
+
+  /** Puts an effect back in the pool. */
+  release(e: E): void {
+    e.obj.visible = false;
+    this.free.push(e.slot);
+  }
+
+  dispose(): void {
+    for (const e of this.entries) e.geo.dispose();
+    this.live.length = 0;
+    this.free.length = 0;
+  }
+}
+
+/**
+ * Writes a colour and an alpha into every vertex of a pooled colour.
+ *
+ * The colour attribute carries the fade, because the material is shared by
+ * every effect of a kind and a shared material has one opacity for all.
+ */
+function setVertexColor(color: THREE.BufferAttribute, tint: THREE.Color, alpha: number): void {
+  const data = color.array as Float32Array;
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = tint.r;
+    data[i + 1] = tint.g;
+    data[i + 2] = tint.b;
+    data[i + 3] = alpha;
+  }
+  color.needsUpdate = true;
+}
+
+/** Writes a new alpha into every vertex of a pooled colour. */
+function setVertexAlpha(color: THREE.BufferAttribute, alpha: number): void {
+  const data = color.array as Float32Array;
+  for (let i = 3; i < data.length; i += 4) data[i] = alpha;
+  color.needsUpdate = true;
+}
+
+/** Gives a pooled geometry the four component colour the fade rides in. */
+function withVertexColor(geo: THREE.BufferGeometry): THREE.BufferAttribute {
+  const count = geo.getAttribute('position').count;
+  const color = new THREE.BufferAttribute(new Float32Array(count * 4), 4);
+  color.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('color', color);
+  return color;
 }
 
 export class CombatVfxManager {
   readonly group = new THREE.Group();
-  private tracers: TracerEffect[] = [];
-  private pulses: PulseEffect[] = [];
-  private flashes: FlashEffect[] = [];
-  private sparks: SparkEffect[] = [];
-  private materials: ClayMaterialLibrary;
-  private pulseGeo = new THREE.RingGeometry(0.25, 0.4, 16);
-  private flashGeo = new THREE.IcosahedronGeometry(0.12, 0);
-  private sparkGeo = new THREE.BoxGeometry(0.06, 0.06, 0.06);
+  private readonly materials: ClayMaterialLibrary;
+  private readonly tracerMaterial: THREE.LineBasicMaterial;
+  private readonly solidMaterial: THREE.MeshBasicMaterial;
+  private readonly pulseMaterial: THREE.MeshBasicMaterial;
+  private readonly tracerPool: EffectPool<TracerEffect>;
+  private readonly flashPool: EffectPool<FlashEffect>;
+  private readonly sparkPool: EffectPool<SparkEffect>;
+  private readonly pulsePool: EffectPool<PulseEffect>;
+  private readonly flashTemplate: THREE.BufferGeometry;
+  private readonly sparkTemplate: THREE.BufferGeometry;
+  private readonly pulseTemplate: THREE.BufferGeometry;
+  private readonly flashColor = new THREE.Color(0xffd584);
+  private readonly critColor = new THREE.Color(0xffc857);
+  private readonly missColor = new THREE.Color(0xd6d1c9);
 
   constructor(materials: ClayMaterialLibrary) {
     this.materials = materials;
-    this.pulseGeo.rotateX(-Math.PI / 2);
+
+    // One material per kind of effect, made once and never disposed, so the
+    // GL program behind it is compiled once instead of once per shot.
+    this.tracerMaterial = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+    });
+    this.solidMaterial = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+    });
+    this.pulseMaterial = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    this.flashTemplate = new THREE.IcosahedronGeometry(0.12, 0);
+    this.sparkTemplate = new THREE.BoxGeometry(0.06, 0.06, 0.06);
+    this.pulseTemplate = new THREE.RingGeometry(0.25, 0.4, 16);
+    this.pulseTemplate.rotateX(-Math.PI / 2);
+
+    this.tracerPool = new EffectPool<TracerEffect>(TRACER_POOL_SIZE, () => this.makeTracer());
+    this.flashPool = new EffectPool<FlashEffect>(FLASH_POOL_SIZE, () => this.makeFlash());
+    this.sparkPool = new EffectPool<SparkEffect>(SPARK_POOL_SIZE, () => this.makeSpark());
+    this.pulsePool = new EffectPool<PulseEffect>(PULSE_POOL_SIZE, () => this.makePulse());
+  }
+
+  private makeTracer(): TracerEffect {
+    const geo = new THREE.BufferGeometry();
+    const position = new THREE.BufferAttribute(new Float32Array(6), 3);
+    position.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', position);
+    const color = withVertexColor(geo);
+    const line = new THREE.Line(geo, this.tracerMaterial);
+    this.group.add(line);
+    return { obj: line, geo, color, slot: 0, ttl: 0, maxTtl: TRACER_TTL };
+  }
+
+  private makeFlash(): FlashEffect {
+    const geo = this.flashTemplate.clone();
+    const color = withVertexColor(geo);
+    const mesh = new THREE.Mesh(geo, this.solidMaterial);
+    this.group.add(mesh);
+    return { obj: mesh, geo, color, slot: 0, ttl: 0, maxTtl: FLASH_TTL };
+  }
+
+  private makeSpark(): SparkEffect {
+    const geo = this.sparkTemplate.clone();
+    const color = withVertexColor(geo);
+    const mesh = new THREE.Mesh(geo, this.solidMaterial);
+    this.group.add(mesh);
+    return {
+      obj: mesh,
+      geo,
+      color,
+      slot: 0,
+      ttl: 0,
+      maxTtl: SPARK_TTL,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+    };
+  }
+
+  private makePulse(): PulseEffect {
+    const geo = this.pulseTemplate.clone();
+    const color = withVertexColor(geo);
+    const mesh = new THREE.Mesh(geo, this.pulseMaterial);
+    this.group.add(mesh);
+    return {
+      obj: mesh,
+      geo,
+      color,
+      slot: 0,
+      ttl: 0,
+      maxTtl: PULSE_TTL,
+      maxScale: 1,
+    };
   }
 
   spawnTracer(from: Vec3, to: Vec3): void {
-    const geo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(from.x, from.y, from.z),
-      new THREE.Vector3(to.x, to.y, to.z),
-    ]);
-    const mat = new THREE.LineBasicMaterial({
-      color: this.materials.accent.color,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const line = new THREE.Line(geo, mat);
-    this.group.add(line);
-    this.tracers.push({ line, ttl: 0.085 });
+    const e = this.tracerPool.acquire();
+    const position = e.geo.getAttribute('position') as THREE.BufferAttribute;
+    const data = position.array as Float32Array;
+    data[0] = from.x;
+    data[1] = from.y;
+    data[2] = from.z;
+    data[3] = to.x;
+    data[4] = to.y;
+    data[5] = to.z;
+    position.needsUpdate = true;
+    setVertexColor(e.color, this.materials.accent.color, TRACER_OPACITY);
+    e.ttl = TRACER_TTL;
   }
 
   spawnMuzzleFlash(pos: Vec3): void {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffd584,
-      transparent: true,
-      opacity: 0.95,
-    });
-    const mesh = new THREE.Mesh(this.flashGeo, mat);
-    mesh.position.set(pos.x, pos.y, pos.z);
-    mesh.rotation.set(Math.random() * 3, Math.random() * 3, 0);
-    this.group.add(mesh);
-    this.flashes.push({ mesh, ttl: 0.055, maxTtl: 0.055 });
+    const e = this.flashPool.acquire();
+    e.obj.position.set(pos.x, pos.y, pos.z);
+    e.obj.rotation.set(Math.random() * 3, Math.random() * 3, 0);
+    e.obj.scale.setScalar(1);
+    setVertexColor(e.color, this.flashColor, FLASH_OPACITY);
+    e.ttl = FLASH_TTL;
   }
 
   spawnImpact(pos: Vec3, isEntityHit: boolean, isCrit = false): void {
     const count = isEntityHit ? 6 : 4;
-    const colorHex = isCrit
-      ? 0xffc857
+    const tint = isCrit
+      ? this.critColor
       : isEntityHit
-        ? this.materials.accent.color.getHex()
-        : 0xd6d1c9;
+        ? this.materials.accent.color
+        : this.missColor;
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.9,
-      });
-      const mesh = new THREE.Mesh(this.sparkGeo, mat);
-      mesh.position.set(pos.x, pos.y, pos.z);
+      const e = this.sparkPool.acquire();
+      e.obj.position.set(pos.x, pos.y, pos.z);
+      e.obj.rotation.set(0, 0, 0);
+      e.obj.scale.setScalar(1);
       const ang = (i / count) * Math.PI * 2 + Math.random() * 0.8;
       const spd = isEntityHit ? 2.4 + Math.random() * 2.2 : 1.5 + Math.random() * 1.6;
-      this.group.add(mesh);
-      this.sparks.push({
-        mesh,
-        vx: Math.cos(ang) * spd,
-        vy: 1.6 + Math.random() * 2.2,
-        vz: Math.sin(ang) * spd,
-        ttl: 0.24,
-        maxTtl: 0.24,
-      });
+      e.vx = Math.cos(ang) * spd;
+      e.vy = 1.6 + Math.random() * 2.2;
+      e.vz = Math.sin(ang) * spd;
+      setVertexColor(e.color, tint, SPARK_OPACITY);
+      e.ttl = SPARK_TTL;
     }
   }
 
   spawnPulse(pos: Vec3, radius = 1.5): void {
-    const mat = new THREE.MeshBasicMaterial({
-      color: this.materials.accent.color,
-      transparent: true,
-      opacity: 0.75,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(this.pulseGeo, mat);
-    mesh.position.set(pos.x, pos.y + 0.08, pos.z);
-    this.group.add(mesh);
-    this.pulses.push({ mesh, ttl: 0.32, maxTtl: 0.32, maxScale: radius * 2.2 });
+    const e = this.pulsePool.acquire();
+    e.obj.position.set(pos.x, pos.y + 0.08, pos.z);
+    e.obj.scale.set(0.5, 0.5, 0.5);
+    setVertexColor(e.color, this.materials.accent.color, PULSE_OPACITY);
+    e.ttl = PULSE_TTL;
+    e.maxScale = radius * 2.2;
   }
 
   update(dt: number): void {
-    for (let i = this.tracers.length - 1; i >= 0; i--) {
-      const t = this.tracers[i];
+    const tracers = this.tracerPool.live;
+    for (let i = tracers.length - 1; i >= 0; i--) {
+      const t = tracers[i];
       t.ttl -= dt;
       if (t.ttl <= 0) {
-        this.group.remove(t.line);
-        t.line.geometry.dispose();
-        (t.line.material as THREE.Material).dispose();
-        this.tracers.splice(i, 1);
+        this.tracerPool.release(t);
+        tracers.splice(i, 1);
       } else {
-        (t.line.material as THREE.LineBasicMaterial).opacity = t.ttl / 0.085;
+        setVertexAlpha(t.color, (t.ttl / TRACER_TTL) * TRACER_OPACITY);
       }
     }
 
-    for (let i = this.flashes.length - 1; i >= 0; i--) {
-      const f = this.flashes[i];
+    const flashes = this.flashPool.live;
+    for (let i = flashes.length - 1; i >= 0; i--) {
+      const f = flashes[i];
       f.ttl -= dt;
       if (f.ttl <= 0) {
-        this.group.remove(f.mesh);
-        (f.mesh.material as THREE.Material).dispose();
-        this.flashes.splice(i, 1);
+        this.flashPool.release(f);
+        flashes.splice(i, 1);
       } else {
         const s = 0.7 + (f.ttl / f.maxTtl) * 0.8;
-        f.mesh.scale.setScalar(s);
-        (f.mesh.material as THREE.MeshBasicMaterial).opacity = f.ttl / f.maxTtl;
+        f.obj.scale.setScalar(s);
+        setVertexAlpha(f.color, (f.ttl / f.maxTtl) * FLASH_OPACITY);
       }
     }
 
-    for (let i = this.sparks.length - 1; i >= 0; i--) {
-      const sp = this.sparks[i];
+    const sparks = this.sparkPool.live;
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const sp = sparks[i];
       sp.ttl -= dt;
       if (sp.ttl <= 0) {
-        this.group.remove(sp.mesh);
-        (sp.mesh.material as THREE.Material).dispose();
-        this.sparks.splice(i, 1);
+        this.sparkPool.release(sp);
+        sparks.splice(i, 1);
       } else {
         sp.vy -= 9.8 * dt;
-        sp.mesh.position.x += sp.vx * dt;
-        sp.mesh.position.y += sp.vy * dt;
-        sp.mesh.position.z += sp.vz * dt;
-        sp.mesh.rotation.x += 8 * dt;
-        (sp.mesh.material as THREE.MeshBasicMaterial).opacity = sp.ttl / sp.maxTtl;
+        sp.obj.position.x += sp.vx * dt;
+        sp.obj.position.y += sp.vy * dt;
+        sp.obj.position.z += sp.vz * dt;
+        sp.obj.rotation.x += 8 * dt;
+        setVertexAlpha(sp.color, (sp.ttl / sp.maxTtl) * SPARK_OPACITY);
       }
     }
 
-    for (let i = this.pulses.length - 1; i >= 0; i--) {
-      const p = this.pulses[i];
+    const pulses = this.pulsePool.live;
+    for (let i = pulses.length - 1; i >= 0; i--) {
+      const p = pulses[i];
       p.ttl -= dt;
       if (p.ttl <= 0) {
-        this.group.remove(p.mesh);
-        (p.mesh.material as THREE.Material).dispose();
-        this.pulses.splice(i, 1);
+        this.pulsePool.release(p);
+        pulses.splice(i, 1);
       } else {
         const progress = 1 - p.ttl / p.maxTtl;
         const s = 0.5 + progress * p.maxScale;
-        p.mesh.scale.set(s, s, s);
-        (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - progress) * 0.75;
+        p.obj.scale.set(s, s, s);
+        setVertexAlpha(p.color, (1 - progress) * PULSE_OPACITY);
       }
     }
   }
 
   dispose(): void {
-    for (const t of this.tracers) {
-      t.line.geometry.dispose();
-      (t.line.material as THREE.Material).dispose();
-    }
-    for (const f of this.flashes) (f.mesh.material as THREE.Material).dispose();
-    for (const sp of this.sparks) (sp.mesh.material as THREE.Material).dispose();
-    for (const p of this.pulses) (p.mesh.material as THREE.Material).dispose();
-    this.pulseGeo.dispose();
-    this.flashGeo.dispose();
-    this.sparkGeo.dispose();
-    this.tracers = [];
-    this.flashes = [];
-    this.sparks = [];
-    this.pulses = [];
+    this.tracerPool.dispose();
+    this.flashPool.dispose();
+    this.sparkPool.dispose();
+    this.pulsePool.dispose();
+    this.tracerMaterial.dispose();
+    this.solidMaterial.dispose();
+    this.pulseMaterial.dispose();
+    this.flashTemplate.dispose();
+    this.sparkTemplate.dispose();
+    this.pulseTemplate.dispose();
   }
 }

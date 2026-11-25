@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { ActorState, CharacterDefinition } from '../core/types.ts';
 import { clamp, lerp, lerpAngle, lerpVec3, wrapAngle } from '../core/math.ts';
 import { ClayMaterialLibrary } from './materials.ts';
@@ -125,6 +126,88 @@ function makeAnimState(): CharacterAnimState {
   };
 }
 
+/** One piece of a rig: the geometry, the clay it wears and where it sits. */
+interface RigPart {
+  geo: THREE.BufferGeometry;
+  matrix: THREE.Matrix4;
+  castShadow: boolean;
+  receiveShadow: boolean;
+}
+
+/** The local transform of a part inside its joint group. */
+function localMatrix(
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+): THREE.Matrix4 {
+  return new THREE.Matrix4().compose(
+    new THREE.Vector3(x, y, z),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
+    new THREE.Vector3(1, 1, 1),
+  );
+}
+
+/**
+ * Collects the parts of one joint and merges them per clay.
+ *
+ * The parts of a joint never move relative to each other - the pose system
+ * only rotates the joint itself - so they can share a mesh as long as they
+ * share a material. A knight's helm, crown, visor and plume are rigid on the
+ * head, and the head therefore costs four meshes instead of five.
+ */
+class JointParts {
+  private readonly bins = new Map<THREE.Material, RigPart[]>();
+
+  add(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    matrix: THREE.Matrix4,
+    castShadow: boolean,
+    receiveShadow: boolean,
+  ): void {
+    let bin = this.bins.get(mat);
+    if (!bin) {
+      bin = [];
+      this.bins.set(mat, bin);
+    }
+    bin.push({ geo, matrix, castShadow, receiveShadow });
+  }
+
+  build(parent: THREE.Object3D, track: (g: THREE.BufferGeometry) => void): void {
+    for (const [mat, parts] of this.bins) {
+      const prepared = parts.map((p) => {
+        const geo = p.geo.index ? p.geo.toNonIndexed() : p.geo.clone();
+        geo.applyMatrix4(p.matrix);
+        return geo;
+      });
+      const merged = mergeGeometries(prepared, false);
+      for (const geo of prepared) geo.dispose();
+      if (!merged) {
+        // The parts stay as they are rather than losing a limb.
+        for (const p of parts) {
+          const mesh = new THREE.Mesh(p.geo, mat);
+          p.matrix.decompose(mesh.position, mesh.quaternion, mesh.scale);
+          mesh.castShadow = p.castShadow;
+          mesh.receiveShadow = p.receiveShadow;
+          parent.add(mesh);
+          track(p.geo);
+        }
+        continue;
+      }
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.castShadow = parts.some((p) => p.castShadow);
+      mesh.receiveShadow = parts.some((p) => p.receiveShadow);
+      parent.add(mesh);
+      track(merged);
+      for (const p of parts) p.geo.dispose();
+    }
+    this.bins.clear();
+  }
+}
+
 /**
  * Builds the shared low-poly humanoid clay skeleton with archetype-specific multi-part kit
  * (Clay Runner, Astronaut, Clay Knight, Tin Robot).
@@ -182,20 +265,29 @@ export function buildCharacterRig(
   const torso = new THREE.Group();
   hips.add(torso);
 
-  const waist = new THREE.Mesh(track(new THREE.BoxGeometry(pw * 0.88, 0.14, pw * 0.56)), trimMat);
-  waist.position.y = 0.07;
-  waist.castShadow = true;
-  torso.add(waist);
+  const torsoParts = new JointParts();
+  const spineParts = new JointParts();
+  const headParts = new JointParts();
+
+  torsoParts.add(
+    new THREE.BoxGeometry(pw * 0.88, 0.14, pw * 0.56),
+    trimMat,
+    localMatrix(0, 0.07, 0),
+    true,
+    false,
+  );
 
   const spine = new THREE.Group();
   spine.position.y = SPINE_Y;
   torso.add(spine);
 
-  const chest = new THREE.Mesh(track(new THREE.BoxGeometry(pw, ph - 0.1, pw * 0.64)), mainMat);
-  chest.position.y = ph * 0.55 - SPINE_Y;
-  chest.castShadow = true;
-  chest.receiveShadow = true;
-  spine.add(chest);
+  spineParts.add(
+    new THREE.BoxGeometry(pw, ph - 0.1, pw * 0.64),
+    mainMat,
+    localMatrix(0, ph * 0.55 - SPINE_Y, 0),
+    true,
+    true,
+  );
 
   // Head
   const neck = new THREE.Group();
@@ -208,119 +300,192 @@ export function buildCharacterRig(
   const hs = def.proportions.headScale;
   if (def.archetype === 'knight') {
     // Great helm with beveled top dome, T-visor slit, tall tapered plume, shoulder pauldrons & tabard
-    const helm = new THREE.Mesh(track(new THREE.CylinderGeometry(0.185 * hs, 0.2 * hs, 0.34 * hs, 8)), mainMat);
-    helm.position.y = 0.17 * hs;
-    helm.castShadow = true;
-    head.add(helm);
-
-    const helmCrown = new THREE.Mesh(track(new THREE.CylinderGeometry(0.12 * hs, 0.185 * hs, 0.07 * hs, 8)), trimMat);
-    helmCrown.position.y = 0.37 * hs;
-    head.add(helmCrown);
-
-    const visorH = new THREE.Mesh(track(new THREE.BoxGeometry(0.24 * hs, 0.032, 0.05)), darkMat);
-    visorH.position.set(0, 0.2 * hs, 0.18 * hs);
-    head.add(visorH);
-
-    const visorV = new THREE.Mesh(track(new THREE.BoxGeometry(0.032, 0.16 * hs, 0.05)), darkMat);
-    visorV.position.set(0, 0.14 * hs, 0.18 * hs);
-    head.add(visorV);
-
-    const plumeBase = new THREE.Mesh(track(new THREE.ConeGeometry(0.068, 0.24, 6)), accentMat);
-    plumeBase.position.set(0, 0.5 * hs, -0.01);
-    plumeBase.castShadow = true;
-    head.add(plumeBase);
+    headParts.add(
+      new THREE.CylinderGeometry(0.185 * hs, 0.2 * hs, 0.34 * hs, 8),
+      mainMat,
+      localMatrix(0, 0.17 * hs, 0),
+      true,
+      false,
+    );
+    headParts.add(
+      new THREE.CylinderGeometry(0.12 * hs, 0.185 * hs, 0.07 * hs, 8),
+      trimMat,
+      localMatrix(0, 0.37 * hs, 0),
+      false,
+      false,
+    );
+    headParts.add(
+      new THREE.BoxGeometry(0.24 * hs, 0.032, 0.05),
+      darkMat,
+      localMatrix(0, 0.2 * hs, 0.18 * hs),
+      false,
+      false,
+    );
+    headParts.add(
+      new THREE.BoxGeometry(0.032, 0.16 * hs, 0.05),
+      darkMat,
+      localMatrix(0, 0.14 * hs, 0.18 * hs),
+      false,
+      false,
+    );
+    headParts.add(
+      new THREE.ConeGeometry(0.068, 0.24, 6),
+      accentMat,
+      localMatrix(0, 0.5 * hs, -0.01),
+      true,
+      false,
+    );
 
     for (const side of [-1, 1]) {
-      const pauldron = new THREE.Mesh(track(new THREE.BoxGeometry(0.2, 0.13, 0.26)), mainMat);
-      pauldron.position.set(side * (pw * 0.5 + 0.06), ph - 0.03 - SPINE_Y, 0);
-      pauldron.castShadow = true;
-      spine.add(pauldron);
-
-      const trim = new THREE.Mesh(track(new THREE.BoxGeometry(0.215, 0.042, 0.27)), accentMat);
-      trim.position.set(side * (pw * 0.5 + 0.06), ph - 0.09 - SPINE_Y, 0);
-      spine.add(trim);
+      spineParts.add(
+        new THREE.BoxGeometry(0.2, 0.13, 0.26),
+        mainMat,
+        localMatrix(side * (pw * 0.5 + 0.06), ph - 0.03 - SPINE_Y, 0),
+        true,
+        false,
+      );
+      spineParts.add(
+        new THREE.BoxGeometry(0.215, 0.042, 0.27),
+        accentMat,
+        localMatrix(side * (pw * 0.5 + 0.06), ph - 0.09 - SPINE_Y, 0),
+        false,
+        false,
+      );
     }
 
-    const emblem = new THREE.Mesh(track(new THREE.BoxGeometry(0.16, 0.16, 0.04)), accentMat);
-    emblem.position.set(0, ph * 0.62 - SPINE_Y, pw * 0.33);
-    spine.add(emblem);
-
-    const tabard = new THREE.Mesh(track(new THREE.BoxGeometry(0.25, 0.38, 0.04)), accentMat);
-    tabard.position.set(0, 0.1 - SPINE_Y, pw * 0.33);
-    spine.add(tabard);
+    spineParts.add(
+      new THREE.BoxGeometry(0.16, 0.16, 0.04),
+      accentMat,
+      localMatrix(0, ph * 0.62 - SPINE_Y, pw * 0.33),
+      false,
+      false,
+    );
+    spineParts.add(
+      new THREE.BoxGeometry(0.25, 0.38, 0.04),
+      accentMat,
+      localMatrix(0, 0.1 - SPINE_Y, pw * 0.33),
+      false,
+      false,
+    );
   } else if (def.archetype === 'astronaut') {
-    const collar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.21 * hs, 0.23 * hs, 0.07, 10)), trimMat);
-    collar.position.y = 0.02;
-    head.add(collar);
+    headParts.add(
+      new THREE.CylinderGeometry(0.21 * hs, 0.23 * hs, 0.07, 10),
+      trimMat,
+      localMatrix(0, 0.02, 0),
+      false,
+      false,
+    );
+    headParts.add(
+      new THREE.IcosahedronGeometry(0.22 * hs, 1),
+      mainMat,
+      localMatrix(0, 0.2 * hs, 0),
+      true,
+      false,
+    );
+    headParts.add(
+      new THREE.BoxGeometry(0.26 * hs, 0.14, 0.12),
+      darkMat,
+      localMatrix(0, 0.2 * hs, 0.14 * hs),
+      false,
+      false,
+    );
+    headParts.add(
+      new THREE.BoxGeometry(0.29 * hs, 0.17, 0.04),
+      accentMat,
+      localMatrix(0, 0.2 * hs, 0.12 * hs),
+      false,
+      false,
+    );
 
-    const dome = new THREE.Mesh(track(new THREE.IcosahedronGeometry(0.22 * hs, 1)), mainMat);
-    dome.position.y = 0.2 * hs;
-    dome.castShadow = true;
-    head.add(dome);
-
-    const visor = new THREE.Mesh(track(new THREE.BoxGeometry(0.26 * hs, 0.14, 0.12)), darkMat);
-    visor.position.set(0, 0.2 * hs, 0.14 * hs);
-    head.add(visor);
-
-    const visorRim = new THREE.Mesh(track(new THREE.BoxGeometry(0.29 * hs, 0.17, 0.04)), accentMat);
-    visorRim.position.set(0, 0.2 * hs, 0.12 * hs);
-    head.add(visorRim);
-
-    const pack = new THREE.Mesh(track(new THREE.BoxGeometry(0.36, 0.44, 0.22)), trimMat);
-    pack.position.set(0, ph * 0.56 - SPINE_Y, -pw * 0.42);
-    pack.castShadow = true;
-    spine.add(pack);
-
-    const packStripe = new THREE.Mesh(track(new THREE.BoxGeometry(0.24, 0.07, 0.23)), accentMat);
-    packStripe.position.set(0, ph * 0.72 - SPINE_Y, -pw * 0.42);
-    spine.add(packStripe);
+    spineParts.add(
+      new THREE.BoxGeometry(0.36, 0.44, 0.22),
+      trimMat,
+      localMatrix(0, ph * 0.56 - SPINE_Y, -pw * 0.42),
+      true,
+      false,
+    );
+    spineParts.add(
+      new THREE.BoxGeometry(0.24, 0.07, 0.23),
+      accentMat,
+      localMatrix(0, ph * 0.72 - SPINE_Y, -pw * 0.42),
+      false,
+      false,
+    );
   } else if (def.archetype === 'robot') {
-    const headBox = new THREE.Mesh(track(new THREE.BoxGeometry(0.32 * hs, 0.28 * hs, 0.28 * hs)), mainMat);
-    headBox.position.y = 0.15 * hs;
-    headBox.castShadow = true;
-    head.add(headBox);
+    headParts.add(
+      new THREE.BoxGeometry(0.32 * hs, 0.28 * hs, 0.28 * hs),
+      mainMat,
+      localMatrix(0, 0.15 * hs, 0),
+      true,
+      false,
+    );
+    headParts.add(
+      new THREE.CylinderGeometry(0.06, 0.06, 0.05, 8),
+      accentMat,
+      localMatrix(-0.18 * hs, 0.15 * hs, 0, 0, 0, Math.PI / 2),
+      false,
+      false,
+    );
+    headParts.add(
+      new THREE.CylinderGeometry(0.06, 0.06, 0.05, 8),
+      accentMat,
+      localMatrix(0.18 * hs, 0.15 * hs, 0, 0, 0, Math.PI / 2),
+      false,
+      false,
+    );
+    headParts.add(
+      new THREE.BoxGeometry(0.22 * hs, 0.06, 0.04),
+      darkMat,
+      localMatrix(0, 0.16 * hs, 0.14 * hs),
+      false,
+      false,
+    );
+    headParts.add(
+      new THREE.CylinderGeometry(0.018, 0.018, 0.16, 6),
+      accentMat,
+      localMatrix(0, 0.36 * hs, 0),
+      false,
+      false,
+    );
 
-    const earL = new THREE.Mesh(track(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 8)), accentMat);
-    earL.rotation.z = Math.PI / 2;
-    earL.position.set(-0.18 * hs, 0.15 * hs, 0);
-    head.add(earL);
-
-    const earR = new THREE.Mesh(track(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 8)), accentMat);
-    earR.rotation.z = Math.PI / 2;
-    earR.position.set(0.18 * hs, 0.15 * hs, 0);
-    head.add(earR);
-
-    const eyeBar = new THREE.Mesh(track(new THREE.BoxGeometry(0.22 * hs, 0.06, 0.04)), darkMat);
-    eyeBar.position.set(0, 0.16 * hs, 0.14 * hs);
-    head.add(eyeBar);
-
-    const antenna = new THREE.Mesh(track(new THREE.CylinderGeometry(0.018, 0.018, 0.16, 6)), accentMat);
-    antenna.position.set(0, 0.36 * hs, 0);
-    head.add(antenna);
-
-    const core = new THREE.Mesh(track(new THREE.CylinderGeometry(0.08, 0.08, 0.05, 8)), accentMat);
-    core.rotation.x = Math.PI / 2;
-    core.position.set(0, ph * 0.58 - SPINE_Y, pw * 0.32);
-    spine.add(core);
+    spineParts.add(
+      new THREE.CylinderGeometry(0.08, 0.08, 0.05, 8),
+      accentMat,
+      localMatrix(0, ph * 0.58 - SPINE_Y, pw * 0.32, Math.PI / 2, 0, 0),
+      false,
+      false,
+    );
   } else {
     // Clay Runner: sleek hood + visor band + flowing accent scarf + belt
-    const hood = new THREE.Mesh(track(new THREE.CylinderGeometry(0.16 * hs, 0.18 * hs, 0.3 * hs, 8)), mainMat);
-    hood.position.y = 0.16 * hs;
-    hood.castShadow = true;
-    head.add(hood);
+    headParts.add(
+      new THREE.CylinderGeometry(0.16 * hs, 0.18 * hs, 0.3 * hs, 8),
+      mainMat,
+      localMatrix(0, 0.16 * hs, 0),
+      true,
+      false,
+    );
+    headParts.add(
+      new THREE.BoxGeometry(0.2 * hs, 0.11 * hs, 0.04),
+      darkMat,
+      localMatrix(0, 0.17 * hs, 0.15 * hs),
+      false,
+      false,
+    );
 
-    const face = new THREE.Mesh(track(new THREE.BoxGeometry(0.2 * hs, 0.11 * hs, 0.04)), darkMat);
-    face.position.set(0, 0.17 * hs, 0.15 * hs);
-    head.add(face);
-
-    const scarf = new THREE.Mesh(track(new THREE.BoxGeometry(0.36, 0.1, 0.34)), accentMat);
-    scarf.position.set(0, ph - 0.01 - SPINE_Y, 0);
-    spine.add(scarf);
-
-    const scarfTail = new THREE.Mesh(track(new THREE.BoxGeometry(0.12, 0.34, 0.05)), accentMat);
-    scarfTail.position.set(0.08, ph - 0.16 - SPINE_Y, -pw * 0.38);
-    scarfTail.rotation.x = 0.28;
-    spine.add(scarfTail);
+    spineParts.add(
+      new THREE.BoxGeometry(0.36, 0.1, 0.34),
+      accentMat,
+      localMatrix(0, ph - 0.01 - SPINE_Y, 0),
+      false,
+      false,
+    );
+    spineParts.add(
+      new THREE.BoxGeometry(0.12, 0.34, 0.05),
+      accentMat,
+      localMatrix(0.08, ph - 0.16 - SPINE_Y, -pw * 0.38, 0.28, 0, 0),
+      false,
+      false,
+    );
   }
 
   // Arms with shoulder & gauntlet cuffs. The upper arm and the forearm are
@@ -329,23 +494,38 @@ export function buildCharacterRig(
   const makeArm = (side: number): { shoulder: THREE.Group; elbow: THREE.Group } => {
     const pivot = new THREE.Group();
     pivot.position.set(side * (pw * 0.5 + lw * 0.6), ph - 0.06 - SPINE_Y, 0);
-    const armMesh = new THREE.Mesh(track(new THREE.BoxGeometry(lw, UPPER_ARM_LEN, lw)), mainMat);
-    armMesh.position.y = -UPPER_ARM_LEN * 0.5 + 0.01;
-    armMesh.castShadow = true;
-    pivot.add(armMesh);
+
+    const shoulderParts = new JointParts();
+    shoulderParts.add(
+      new THREE.BoxGeometry(lw, UPPER_ARM_LEN, lw),
+      mainMat,
+      localMatrix(0, -UPPER_ARM_LEN * 0.5 + 0.01, 0),
+      true,
+      false,
+    );
 
     const elbow = new THREE.Group();
     elbow.position.y = -UPPER_ARM_LEN;
     pivot.add(elbow);
 
-    const foreMesh = new THREE.Mesh(track(new THREE.BoxGeometry(lw, 0.24, lw)), mainMat);
-    foreMesh.position.y = -0.11;
-    foreMesh.castShadow = true;
-    elbow.add(foreMesh);
+    const elbowParts = new JointParts();
+    elbowParts.add(
+      new THREE.BoxGeometry(lw, 0.24, lw),
+      mainMat,
+      localMatrix(0, -0.11, 0),
+      true,
+      false,
+    );
+    elbowParts.add(
+      new THREE.BoxGeometry(lw * 1.1, 0.13, lw * 1.1),
+      trimMat,
+      localMatrix(0, -0.18, 0),
+      false,
+      false,
+    );
 
-    const cuff = new THREE.Mesh(track(new THREE.BoxGeometry(lw * 1.1, 0.13, lw * 1.1)), trimMat);
-    cuff.position.y = -0.18;
-    elbow.add(cuff);
+    shoulderParts.build(pivot, track);
+    elbowParts.build(elbow, track);
 
     spine.add(pivot);
     return { shoulder: pivot, elbow };
@@ -368,32 +548,52 @@ export function buildCharacterRig(
   const makeLeg = (side: number): { hip: THREE.Group; knee: THREE.Group; ankle: THREE.Group } => {
     const pivot = new THREE.Group();
     pivot.position.set(side * (pw * 0.26), 0, 0);
-    const legMesh = new THREE.Mesh(track(new THREE.BoxGeometry(lw * 1.08, THIGH_LEN, lw * 1.08)), mainMat);
-    legMesh.position.y = -THIGH_LEN * 0.5 + 0.01;
-    legMesh.castShadow = true;
-    pivot.add(legMesh);
+
+    const hipParts = new JointParts();
+    hipParts.add(
+      new THREE.BoxGeometry(lw * 1.08, THIGH_LEN, lw * 1.08),
+      mainMat,
+      localMatrix(0, -THIGH_LEN * 0.5 + 0.01, 0),
+      true,
+      false,
+    );
 
     const knee = new THREE.Group();
     knee.position.y = -THIGH_LEN;
     pivot.add(knee);
 
-    const shinMesh = new THREE.Mesh(track(new THREE.BoxGeometry(lw * 1.08, 0.3, lw * 1.08)), mainMat);
-    shinMesh.position.y = -0.145;
-    shinMesh.castShadow = true;
-    knee.add(shinMesh);
-
-    const kneePad = new THREE.Mesh(track(new THREE.BoxGeometry(lw * 1.16, 0.1, lw * 1.18)), trimMat);
-    kneePad.position.set(0, 0.01, 0.01);
-    knee.add(kneePad);
+    const kneeParts = new JointParts();
+    kneeParts.add(
+      new THREE.BoxGeometry(lw * 1.08, 0.3, lw * 1.08),
+      mainMat,
+      localMatrix(0, -0.145, 0),
+      true,
+      false,
+    );
+    kneeParts.add(
+      new THREE.BoxGeometry(lw * 1.16, 0.1, lw * 1.18),
+      trimMat,
+      localMatrix(0, 0.01, 0.01),
+      false,
+      false,
+    );
 
     const ankle = new THREE.Group();
     ankle.position.y = -0.29;
     knee.add(ankle);
 
-    const boot = new THREE.Mesh(track(new THREE.BoxGeometry(lw * 1.2, 0.15, lw * 1.48)), trimMat);
-    boot.position.set(0, -0.02, 0.04);
-    boot.castShadow = true;
-    ankle.add(boot);
+    const ankleParts = new JointParts();
+    ankleParts.add(
+      new THREE.BoxGeometry(lw * 1.2, 0.15, lw * 1.48),
+      trimMat,
+      localMatrix(0, -0.02, 0.04),
+      true,
+      false,
+    );
+
+    hipParts.build(pivot, track);
+    kneeParts.build(knee, track);
+    ankleParts.build(ankle, track);
 
     hips.add(pivot);
     return { hip: pivot, knee, ankle };
@@ -407,6 +607,10 @@ export function buildCharacterRig(
   const rightKnee = rightLegRig.knee;
   const leftAnkle = leftLegRig.ankle;
   const rightAnkle = rightLegRig.ankle;
+
+  torsoParts.build(torso, track);
+  spineParts.build(spine, track);
+  headParts.build(head, track);
 
   return {
     root,

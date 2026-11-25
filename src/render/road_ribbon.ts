@@ -157,9 +157,15 @@ export function buildRoadRibbon(
         left[j][1],
         left[j][2] - rz * KERB_WIDTH,
       ];
+      const lTop: P = [left[i][0] - rx * KERB_WIDTH, left[i][1] + KERB_HEIGHT, left[i][2] - rz * KERB_WIDTH];
+      const lTop2: P = [
+        left[j][0] - rx * KERB_WIDTH,
+        left[j][1] + KERB_HEIGHT,
+        left[j][2] - rz * KERB_WIDTH,
+      ];
       // Wound so the face points up and outwards.
-      kerbs.addQuad(lInner, lOuter, lOuter2, lInner2);
-      kerbs.addQuad(lOuter, lFoot, lFoot2, lOuter2);
+      kerbs.addQuad(lInner, lInner2, lOuter2, lOuter);
+      kerbs.addQuad(lOuter, lTop, lTop2, lFoot2);
 
       const rInner: P = [right[i][0], right[i][1] + KERB_HEIGHT, right[i][2]];
       const rOuter: P = [
@@ -183,9 +189,18 @@ export function buildRoadRibbon(
         right[j][1],
         right[j][2] + rz * KERB_WIDTH,
       ];
-      kerbs.addQuad(rInner, rInner2, rOuter2, rOuter);
+      const rTop: P = [
+        right[i][0] + rx * KERB_WIDTH,
+        right[i][1] + KERB_HEIGHT,
+        right[i][2] + rz * KERB_WIDTH,
+      ];
+      const rTop2: P = [
+        right[j][0] + rx * KERB_WIDTH,
+        right[j][1] + KERB_HEIGHT,
+        right[j][2] + rz * KERB_WIDTH,
+      ];
       kerbs.addQuad(rInner, rOuter, rOuter2, rInner2);
-      kerbs.addQuad(rOuter, rFoot, rFoot2, rOuter2);
+      kerbs.addQuad(rFoot2, rTop2, rTop, rFoot);
 
       // --- Centre dashes ----------------------------------------------------
       // One dash every DASH_PERIOD segments, running along the track for
