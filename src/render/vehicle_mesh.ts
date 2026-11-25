@@ -11,6 +11,8 @@ export interface VehicleRig {
   wheels: THREE.Mesh[];
   /** Where the exhaust flame sits, so the renderer can light it up. */
   exhaust?: THREE.Object3D;
+  /** The flame itself, lit while the machine is on the boost. */
+  flame?: THREE.Mesh;
   /** The rider's seat, so a character can be posed on the machine. */
   seat?: THREE.Object3D;
   dispose: () => void;
@@ -107,6 +109,7 @@ export function buildVehicleRig(
 
   let turret: THREE.Group | undefined;
   let exhaust: THREE.Object3D | undefined;
+  let rigFlame: THREE.Mesh | undefined;
 
   const addWheel = (x: number, y: number, z: number, radius: number, width: number) => {
     const tyre = wheelMesh(parts, radius, width);
@@ -119,11 +122,22 @@ export function buildVehicleRig(
   };
 
   const addExhaust = (x: number, y: number, z: number) => {
-    const flame = new THREE.Object3D();
-    flame.name = 'exhaust';
-    flame.position.set(x, y, z);
+    const mount = new THREE.Object3D();
+    mount.name = 'exhaust';
+    mount.position.set(x, y, z);
+    root.add(mount);
+    exhaust = mount;
+
+    const flame = new THREE.Mesh(
+      track(new THREE.ConeGeometry(0.09, 0.3, 6)),
+      materials.accentEmissive,
+    );
+    flame.name = 'flame';
+    flame.rotation.x = -Math.PI / 2;
+    flame.position.set(x, y, z - 0.18);
+    flame.visible = false;
     root.add(flame);
-    exhaust = flame;
+    rigFlame = flame;
   };
 
   const addLamp = (x: number, y: number, z: number, w: number, h: number) => {
@@ -439,6 +453,7 @@ export function buildVehicleRig(
     turret,
     wheels,
     exhaust,
+    flame: rigFlame,
     seat,
     dispose: () => geos.forEach((g) => g.dispose()),
   };
@@ -461,6 +476,14 @@ export function animateVehicleRig(
   rig.root.visible = v.health > 0;
   if (rig.turret) {
     rig.turret.rotation.y = v.turretYaw - rig.root.rotation.y;
+  }
+  if (rig.flame) {
+    // The exhaust flame only burns while the machine is on the boost.
+    rig.flame.visible = v.boosting && v.health > 0;
+    if (rig.flame.visible) {
+      const flicker = 0.8 + Math.sin(v.speed * 3.1) * 0.2;
+      rig.flame.scale.set(flicker, flicker, 0.8 + flicker * 0.5);
+    }
   }
   for (const w of rig.wheels) {
     w.rotation.x += v.speed * dt * 2.2;

@@ -178,6 +178,7 @@ export class WorldState {
       respawnTimer: 0,
       aiStateTimer: 0,
       aiBurstTimer: 0.4 + this.rng.next() * 0.5,
+      aiBurstFiring: true,
       aiSpawnGrace: opts.isPlayer ? 0 : 1.15,
       aiStuckTimer: 0,
       doubleJumpUsed: false,

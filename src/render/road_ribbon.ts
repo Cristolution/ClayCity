@@ -1,10 +1,20 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../core/types.ts';
 
-export interface RoadRibbonGeometry {
+export interface RoadRibbonOptions {
+  /**
+   * The ground height under a point, so the road sits on the terrain instead
+   * of floating above it or sinking into it.
+   */
+  groundY?: (x: number, z: number) => number;
+  /** Segments per chunk. The road is split so the frustum can cull it. */
+  chunkSize?: number;
+}
+
+export interface RoadRibbonChunk {
   /** The tarmac surface. */
   asphalt: THREE.BufferGeometry;
-  /** The raised kerb strips down each edge. */
+  /** The kerbs down both edges, with their vertical risers. */
   kerbs: THREE.BufferGeometry;
   /** The dashed centre line. */
   dashes: THREE.BufferGeometry;
@@ -12,10 +22,13 @@ export interface RoadRibbonGeometry {
 
 const KERB_WIDTH = 0.75;
 const KERB_HEIGHT = 0.09;
-const DASH_LENGTH = 0.09;
-const DASH_SPACING = 0.5;
-/** One dash is drawn every N samples along the centre line. */
+/** A dash is long along the track and narrow across it. */
+const DASH_LENGTH = 0.5;
+const DASH_WIDTH = 0.12;
+/** One dash every N samples along the centre line. */
 const DASH_PERIOD = 5;
+/** How far the tarmac sits above the ground it is laid on. */
+const SURFACE_LIFT = 0.02;
 
 class RibbonBuilder {
   private positions: number[] = [];
@@ -46,130 +59,163 @@ class RibbonBuilder {
   }
 }
 
-/**
- * Builds the ribbon geometry for a road following a polyline.
- *
- * The road is drawn as a surface rather than as tiles because a racing
- * circuit is a smooth spline that does not follow the tile grid, and it can
- * run well outside the town's footprint.
- */
-export function buildRoadRibbon(points: Vec3[], width: number): RoadRibbonGeometry {
-  const asphalt = new RibbonBuilder();
-  const kerbs = new RibbonBuilder();
-  const dashes = new RibbonBuilder();
+type P = [number, number, number];
 
-  if (points.length < 2) {
-    return {
-      asphalt: asphalt.build(),
-      kerbs: kerbs.build(),
-      dashes: dashes.build(),
-    };
-  }
+/**
+ * Builds the ribbon geometry for a road following a closed polyline.
+ *
+ * The road is a smooth spline that does not follow the tile grid and runs
+ * well outside the town's footprint, so it is drawn as a surface rather than
+ * stamped into the world as road tiles.
+ *
+ * Three things this gets right that a naive ribbon does not:
+ * - the loop **closes**: the last sample is joined back to the first, so
+ *   there is no hole in the tarmac at the start/finish line;
+ * - the height follows the **terrain**, section by section, so the road
+ *   neither floats above the ground nor sinks into the town's clay;
+ * - the ribbon is **split into chunks**, so the frustum can cull the part of
+ *   the circuit that is behind you instead of submitting the whole lap.
+ */
+export function buildRoadRibbon(
+  points: Vec3[],
+  width: number,
+  options: RoadRibbonOptions = {},
+): RoadRibbonChunk[] {
+  const chunkSize = Math.max(4, options.chunkSize ?? 24);
+  const n = points.length;
+  if (n < 3) return [];
 
   const half = width * 0.5;
-  // The tarmac is lifted a hair off the ground so it does not z-fight with
-  // the ground plane it is drawn over.
-  const lift = 0.03;
-  // The road is planar. Following the terrain sample by sample made it dip
-  // below the ground wherever the terrain rose, punching a hole in the
-  // surface; a flat circuit reads better anyway, the way a real track is
-  // graded rather than draped.
-  let roadY = 0;
-  for (const p of points) roadY = Math.max(roadY, p.y);
-  roadY += lift;
 
-  // The tangent at each sample comes from its neighbours, so the ribbon
-  // bends smoothly rather than creasing at every point.
+  // The tangent at each sample comes from its neighbours, and it **wraps** at
+  // the seam so the ribbon's frame matches the spline the kart drives on.
   const tangents: { x: number; z: number }[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const prev = points[Math.max(0, i - 1)];
-    const next = points[Math.min(points.length - 1, i + 1)];
-    let tx = next.x - prev.x;
-    let tz = next.z - prev.z;
+  for (let i = 0; i < n; i++) {
+    const prev = points[(i - 1 + n) % n];
+    const next = points[(i + 1) % n];
+    const tx = next.x - prev.x;
+    const tz = next.z - prev.z;
     const len = Math.hypot(tx, tz) || 1;
     tangents.push({ x: tx / len, z: tz / len });
   }
 
-  type P = [number, number, number];
+  // The height of the road at each sample, taken from the ground it is laid
+  // on rather than from the highest point of the whole circuit.
+  const heights: number[] = [];
+  for (const p of points) {
+    const ground = options.groundY ? options.groundY(p.x, p.z) : p.y;
+    heights.push(ground + SURFACE_LIFT);
+  }
+
   const left: P[] = [];
   const right: P[] = [];
-
-  for (let i = 0; i < points.length; i++) {
+  for (let i = 0; i < n; i++) {
     const p = points[i];
     const t = tangents[i];
-    // Right of the direction of travel.
     const rx = t.z;
     const rz = -t.x;
-    left.push([p.x - rx * half, roadY, p.z - rz * half]);
-    right.push([p.x + rx * half, roadY, p.z + rz * half]);
+    const y = heights[i];
+    left.push([p.x - rx * half, y, p.z - rz * half]);
+    right.push([p.x + rx * half, y, p.z + rz * half]);
   }
 
-  for (let i = 0; i < points.length - 1; i++) {
-    asphalt.addQuad(left[i], right[i], right[i + 1], left[i + 1]);
+  const chunks: RoadRibbonChunk[] = [];
 
-    // Kerbs run along both edges, raised a little above the tarmac. They sit
-    // outside the road surface, framing it.
-    const t = tangents[i];
-    const rx = t.z;
-    const rz = -t.x;
-    const kerbY = KERB_HEIGHT;
+  for (let start = 0; start < n; start += chunkSize) {
+    const end = Math.min(start + chunkSize, n);
+    const asphalt = new RibbonBuilder();
+    const kerbs = new RibbonBuilder();
+    const dashes = new RibbonBuilder();
 
-    const lIn: P = [left[i][0], left[i][1] + kerbY, left[i][2]];
-    const lOut: P = [
-      left[i][0] - rx * KERB_WIDTH,
-      left[i][1] + kerbY,
-      left[i][2] - rz * KERB_WIDTH,
-    ];
-    const lIn2: P = [left[i + 1][0], left[i + 1][1] + kerbY, left[i + 1][2]];
-    const lOut2: P = [
-      left[i + 1][0] - rx * KERB_WIDTH,
-      left[i + 1][1] + kerbY,
-      left[i + 1][2] - rz * KERB_WIDTH,
-    ];
-    kerbs.addQuad(lIn, lOut, lOut2, lIn2);
+    for (let i = start; i < end; i++) {
+      const j = (i + 1) % n;
+      const t = tangents[i];
+      const rx = t.z;
+      const rz = -t.x;
 
-    const rIn: P = [right[i][0], right[i][1] + kerbY, right[i][2]];
-    const rOut: P = [
-      right[i][0] + rx * KERB_WIDTH,
-      right[i][1] + kerbY,
-      right[i][2] + rz * KERB_WIDTH,
-    ];
-    const rIn2: P = [right[i + 1][0], right[i + 1][1] + kerbY, right[i + 1][2]];
-    const rOut2: P = [
-      right[i + 1][0] + rx * KERB_WIDTH,
-      right[i + 1][1] + kerbY,
-      right[i + 1][2] + rz * KERB_WIDTH,
-    ];
-    kerbs.addQuad(rIn, rOut, rOut2, rIn2);
+      // --- Tarmac -----------------------------------------------------------
+      asphalt.addQuad(left[i], right[i], right[j], left[j]);
+
+      // --- Kerbs ------------------------------------------------------------
+      // Each kerb is a strip beside the road with a vertical riser on its
+      // outer face, so it reads as a raised kerb rather than a floating sheet.
+      const lInner: P = [left[i][0], left[i][1] + KERB_HEIGHT, left[i][2]];
+      const lOuter: P = [
+        left[i][0] - rx * KERB_WIDTH,
+        left[i][1] + KERB_HEIGHT,
+        left[i][2] - rz * KERB_WIDTH,
+      ];
+      const lInner2: P = [left[j][0], left[j][1] + KERB_HEIGHT, left[j][2]];
+      const lOuter2: P = [
+        left[j][0] - rx * KERB_WIDTH,
+        left[j][1] + KERB_HEIGHT,
+        left[j][2] - rz * KERB_WIDTH,
+      ];
+      const lFoot: P = [left[i][0] - rx * KERB_WIDTH, left[i][1], left[i][2] - rz * KERB_WIDTH];
+      const lFoot2: P = [
+        left[j][0] - rx * KERB_WIDTH,
+        left[j][1],
+        left[j][2] - rz * KERB_WIDTH,
+      ];
+      // Wound so the face points up and outwards.
+      kerbs.addQuad(lInner, lOuter, lOuter2, lInner2);
+      kerbs.addQuad(lOuter, lFoot, lFoot2, lOuter2);
+
+      const rInner: P = [right[i][0], right[i][1] + KERB_HEIGHT, right[i][2]];
+      const rOuter: P = [
+        right[i][0] + rx * KERB_WIDTH,
+        right[i][1] + KERB_HEIGHT,
+        right[i][2] + rz * KERB_WIDTH,
+      ];
+      const rInner2: P = [right[j][0], right[j][1] + KERB_HEIGHT, right[j][2]];
+      const rOuter2: P = [
+        right[j][0] + rx * KERB_WIDTH,
+        right[j][1] + KERB_HEIGHT,
+        right[j][2] + rz * KERB_WIDTH,
+      ];
+      const rFoot: P = [
+        right[i][0] + rx * KERB_WIDTH,
+        right[i][1],
+        right[i][2] + rz * KERB_WIDTH,
+      ];
+      const rFoot2: P = [
+        right[j][0] + rx * KERB_WIDTH,
+        right[j][1],
+        right[j][2] + rz * KERB_WIDTH,
+      ];
+      kerbs.addQuad(rInner, rInner2, rOuter2, rOuter);
+      kerbs.addQuad(rInner, rOuter, rOuter2, rInner2);
+      kerbs.addQuad(rOuter, rFoot, rFoot2, rOuter2);
+
+      // --- Centre dashes ----------------------------------------------------
+      // One dash every DASH_PERIOD segments, running along the track for
+      // DASH_LENGTH metres and DASH_WIDTH wide across it.
+      if (i % DASH_PERIOD === 0) {
+        const dashY = heights[i] + 0.025;
+        const halfLen = DASH_LENGTH * 0.5;
+        const halfWide = DASH_WIDTH * 0.5;
+        const here = points[i];
+        const along: P = [here.x, dashY, here.z];
+        const along2: P = [
+          here.x + t.x * DASH_LENGTH,
+          dashY,
+          here.z + t.z * DASH_LENGTH,
+        ];
+        dashes.addQuad(
+          [along[0] - t.x * halfLen, along[1], along[2] - t.z * halfLen],
+          [along[0] + rx * halfWide, along[1], along[2] + rz * halfWide],
+          [along2[0] + rx * halfWide, along2[1], along2[2] + rz * halfWide],
+          [along2[0] - t.x * halfLen, along2[1], along2[2] - t.z * halfLen],
+        );
+      }
+    }
+
+    chunks.push({
+      asphalt: asphalt.build(),
+      kerbs: kerbs.build(),
+      dashes: dashes.build(),
+    });
   }
 
-  // Dashed centre line, spaced along the length of the road.
-  for (let i = 0; i < points.length - 1; i += DASH_PERIOD) {
-    const p = points[i];
-    const next = points[i + 1];
-    const t = tangents[i];
-    const rx = t.z;
-    const rz = -t.x;
-    const halfDash = DASH_LENGTH * 0.5;
-    const halfGap = DASH_SPACING * 0.5;
-    const dashY = 0.012;
-
-    const a: P = [p.x - t.x * halfGap, roadY + dashY, p.z - t.z * halfGap];
-    const b: P = [p.x + rx * halfDash, roadY + dashY, p.z + rz * halfDash];
-    const c: P = [p.x + t.x * halfGap, roadY + dashY, p.z + t.z * halfGap];
-    const d: P = [p.x - rx * halfDash, roadY + dashY, p.z - rz * halfDash];
-    dashes.addQuad(a, b, c, d);
-
-    const a2: P = [next.x - t.x * halfGap, roadY + dashY, next.z - t.z * halfGap];
-    const b2: P = [next.x + rx * halfDash, roadY + dashY, next.z + rz * halfDash];
-    const c2: P = [next.x + t.x * halfGap, roadY + dashY, next.z + t.z * halfGap];
-    const d2: P = [next.x - rx * halfDash, roadY + dashY, next.z - rz * halfDash];
-    dashes.addQuad(a2, b2, c2, d2);
-  }
-
-  return {
-    asphalt: asphalt.build(),
-    kerbs: kerbs.build(),
-    dashes: dashes.build(),
-  };
+  return chunks;
 }

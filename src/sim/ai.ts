@@ -45,18 +45,28 @@ export function stepAIActor(
   }
 
   // Human-like burst-fire cadence (+0.42s firing, -0.85s..1.45s tactical pause)
+  //
+  // The phase needs its own flag. The timer only ever counts down, so
+  // encoding the phase in its sign meant the recovery branch could never
+  // fire: every actor fired one burst at the start of its life and then
+  // stayed silent for the rest of the round.
   if (actor.aiBurstTimer === undefined) {
     actor.aiBurstTimer = 0.4 + world.rng.next() * 0.4;
+    actor.aiBurstFiring = true;
   } else {
-    const prev = actor.aiBurstTimer;
     actor.aiBurstTimer -= dt;
-    if (prev > 0 && actor.aiBurstTimer <= 0) {
-      actor.aiBurstTimer = -(0.85 + world.rng.next() * 0.6);
-    } else if (prev <= 0 && actor.aiBurstTimer >= 0) {
+    if (actor.aiBurstFiring) {
+      if (actor.aiBurstTimer <= 0) {
+        actor.aiBurstTimer = 0.85 + world.rng.next() * 0.6;
+        actor.aiBurstFiring = false;
+      }
+    } else if (actor.aiBurstTimer <= 0) {
       actor.aiBurstTimer = 0.36 + world.rng.next() * 0.25;
+      actor.aiBurstFiring = true;
     }
   }
-  const canFireBurst = (actor.aiSpawnGrace ?? 0) <= 0 && (actor.aiBurstTimer ?? 0) > 0;
+  const canFireBurst =
+    (actor.aiSpawnGrace ?? 0) <= 0 && (actor.aiBurstFiring ?? false) && (actor.aiBurstTimer ?? 0) > 0;
 
   const cmd: InputCommand = { ...EMPTY_CMD };
 

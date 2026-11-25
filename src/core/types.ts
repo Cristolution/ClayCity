@@ -424,6 +424,8 @@ export interface ActorState {
   aiPath?: Vec2[];
   aiStateTimer: number;
   aiBurstTimer?: number;
+  /** True while the actor is in its firing burst rather than its pause. */
+  aiBurstFiring?: boolean;
   aiSpawnGrace?: number;
   aiStuckTimer?: number;
   aiLastPos?: Vec3;

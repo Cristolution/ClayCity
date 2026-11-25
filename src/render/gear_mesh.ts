@@ -150,8 +150,8 @@ function buildGun(gearId: string, parts: ClayParts): THREE.Group {
       g.add(tubeAt(parts, 'Barrel', 0.016, 0.5, 0, 0.05, 0.62));
       g.add(tubeAt(parts, 'Dark', 0.026, 0.1, 0, 0.05, 0.4));
       // The handguard: the piece the support hand wraps.
-      g.add(box(parts, 'Dark', 0.05, 0.05, 0.26, 0, 0.05, 0.5));
-      g.add(box(parts, 'Dark', 0.07, 0.06, 0.2, 0, 0.015, 0.5));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.26, 0, 0.05, 0.42));
+      g.add(box(parts, 'Dark', 0.07, 0.06, 0.2, 0, 0.015, 0.42));
       g.add(box(parts, 'Trim', 0.024, 0.05, 0.03, 0, 0.11, 0.62));
       const mag = box(parts, 'Accent', 0.038, 0.19, 0.075, 0, -0.09, 0.24);
       mag.rotation.x = -0.32;
@@ -167,7 +167,7 @@ function buildGun(gearId: string, parts: ClayParts): THREE.Group {
       g.add(box(parts, 'Body', 0.062, 0.12, 0.26, 0, 0.05, 0.14));
       g.add(box(parts, 'Accent', 0.066, 0.03, 0.1, 0, 0.09, 0.16));
       g.add(tubeAt(parts, 'Barrel', 0.014, 0.2, 0, 0.05, 0.36));
-      g.add(box(parts, 'Dark', 0.05, 0.05, 0.16, 0, 0.05, 0.32));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.16, 0, 0.05, 0.28));
       g.add(box(parts, 'Dark', 0.022, 0.06, 0.024, 0, 0.12, 0.25));
       const mag = box(parts, 'Accent', 0.036, 0.26, 0.06, 0, -0.12, 0.15);
       mag.rotation.x = -0.08;
@@ -186,13 +186,13 @@ function buildGun(gearId: string, parts: ClayParts): THREE.Group {
       g.add(box(parts, 'Body', 0.06, 0.12, 0.32, 0, 0.05, 0.18));
       g.add(box(parts, 'Accent', 0.064, 0.03, 0.12, 0, 0.09, 0.2));
       g.add(tubeAt(parts, 'Barrel', 0.017, 0.42, 0, 0.05, 0.55));
-      g.add(box(parts, 'Dark', 0.052, 0.052, 0.22, 0, 0.05, 0.44));
+      g.add(box(parts, 'Dark', 0.052, 0.052, 0.22, 0, 0.05, 0.38));
       // The burst housing: a three round drum on the side.
       const drum = tube(parts, 'Accent', 0.075, 0.05, 12);
       drum.rotation.set(Math.PI / 2, 0, 0);
       drum.position.set(0.06, 0.02, 0.14);
       g.add(drum);
-      g.add(box(parts, 'Dark', 0.05, 0.05, 0.2, 0, 0.05, 0.4));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.2, 0, 0.05, 0.34));
       const mag = box(parts, 'Dark', 0.036, 0.17, 0.07, 0, -0.08, 0.22);
       mag.rotation.x = -0.26;
       g.add(mag);
@@ -207,7 +207,7 @@ function buildGun(gearId: string, parts: ClayParts): THREE.Group {
       g.add(box(parts, 'Body', 0.06, 0.11, 0.4, 0, 0.05, 0.22));
       g.add(box(parts, 'Accent', 0.064, 0.026, 0.16, 0, 0.09, 0.24));
       g.add(tubeAt(parts, 'Barrel', 0.015, 0.56, 0, 0.05, 0.68));
-      g.add(box(parts, 'Dark', 0.05, 0.05, 0.3, 0, 0.05, 0.58));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.3, 0, 0.05, 0.48));
       const scope = tube(parts, 'Trim', 0.032, 0.3, 10);
       scope.position.set(0, 0.15, 0.24);
       g.add(scope);
@@ -231,10 +231,10 @@ function buildGun(gearId: string, parts: ClayParts): THREE.Group {
       // The tube magazine under the barrel.
       g.add(tubeAt(parts, 'Dark', 0.018, 0.4, 0, 0.01, 0.48));
       // The ribbed forend the support hand wraps.
-      const forend = box(parts, 'Dark', 0.07, 0.06, 0.22, 0, 0.005, 0.46);
+      const forend = box(parts, 'Dark', 0.07, 0.06, 0.22, 0, 0.005, 0.38);
       g.add(forend);
       for (let i = 0; i < 4; i++) {
-        g.add(box(parts, 'Trim', 0.074, 0.008, 0.014, 0, 0.032, 0.39 + i * 0.045));
+        g.add(box(parts, 'Trim', 0.074, 0.008, 0.014, 0, 0.032, 0.31 + i * 0.045));
       }
       g.add(box(parts, 'Accent', 0.066, 0.02, 0.08, 0, 0.095, 0.18));
       g.add(grip(parts, 0.17, 0.05, 0.07, 0.26, 0.04));
@@ -248,7 +248,7 @@ function buildGun(gearId: string, parts: ClayParts): THREE.Group {
       g.add(box(parts, 'Body', 0.058, 0.1, 0.44, 0, 0.04, 0.24));
       g.add(box(parts, 'Accent', 0.062, 0.024, 0.18, 0, 0.08, 0.26));
       g.add(tubeAt(parts, 'Barrel', 0.014, 0.78, 0, 0.04, 0.82));
-      g.add(box(parts, 'Dark', 0.05, 0.05, 0.4, 0, 0.04, 0.62));
+      g.add(box(parts, 'Dark', 0.05, 0.05, 0.4, 0, 0.04, 0.52));
       // The scope: a long tube with a fat objective bell.
       const scope = tube(parts, 'Trim', 0.034, 0.42, 12);
       scope.position.set(0, 0.15, 0.26);

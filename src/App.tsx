@@ -504,7 +504,10 @@ export default function App() {
           setCreativeRotY(modeRef.current.rotY);
         }
         if (latestCmd.creativeTileSlot > 0 && modeRef.current instanceof CreativeGameMode) {
-          const starter = defaultRegistry.tiles.filter((t) => t.starterCreative);
+          // Every tile is placeable. The old filter hid eight of them,
+          // including the tower pad and the obstacle that the tower defense
+          // and survival modes are built on.
+          const starter = defaultRegistry.tiles;
           const chosen = starter[latestCmd.creativeTileSlot - 1];
           if (chosen) {
             setSelectedCreativeTile(chosen.id);
@@ -749,7 +752,7 @@ export default function App() {
 
   const activeManifest = defaultRegistry.getGame(activeGameId) ?? defaultRegistry.games[0];
   const activePlace = defaultRegistry.getPlace(activePlaceId) ?? defaultRegistry.places[0];
-  const creativeTiles: TileDefinition[] = defaultRegistry.tiles.filter((t) => t.starterCreative);
+  const creativeTiles: TileDefinition[] = defaultRegistry.tiles;
 
   const handleLoadSavedMap = (saved: SavedPlaceFile, openEd = false) => {
     setMapLibraryOpen(false);

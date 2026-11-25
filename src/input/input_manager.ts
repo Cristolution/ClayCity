@@ -660,7 +660,10 @@ export class InputManager {
     if (this.isActionJustPressed('jump') || gpJumpJust) this.latchedJumpPressed = true;
     if (
       this.isActionJustPressed('fire') ||
-      this.mouseJustPressed.has(0) ||
+      // The left button is a fallback for the modes with no fire binding. In
+      // the modes that bind it to place a tile, it must not also fire.
+      (!this.profile.bindings.placeTile || this.profile.bindings.placeTile !== 'Mouse0') &&
+        this.mouseJustPressed.has(0) ||
       gpFireJust
     ) {
       this.latchedFirePressed = true;

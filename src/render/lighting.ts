@@ -91,9 +91,12 @@ export function setupClayLighting(
   const sun = new THREE.DirectionalLight(0xfffaf0, 1.72);
   sun.position.set(34, 42, 28);
   sun.castShadow = !isSoftwareGl;
-  const shadowSize = isSoftwareGl ? 1024 : 2048;
+  // A 1024 map over the whole 52 m town gives 5.7 cm a texel; half that
+  // resolution over the same area is a visible step, and the map was
+  // sixteen percent of the frame.
+  const shadowSize = isSoftwareGl ? 512 : 1024;
   sun.shadow.mapSize.set(shadowSize, shadowSize);
-  const d = 58;
+  const d = 30;
   sun.shadow.camera.left = -d;
   sun.shadow.camera.right = d;
   sun.shadow.camera.top = d;
@@ -110,12 +113,11 @@ export function setupClayLighting(
   const hemi = new THREE.HemisphereLight(0xf2f4f8, 0xc2beb6, 0.68);
   scene.add(hemi);
 
-  // Three non-shadow-casting cozy warm amber practical lights that follow the focus
-  const cozyOffsets = [
-    { dx: 0, dy: 4.5, dz: 0, color: 0xffa652, dist: 26 },
-    { dx: -11, dy: 5.5, dz: -9, color: 0xff9340, dist: 24 },
-    { dx: 11, dy: 5.5, dz: 9, color: 0xffb86c, dist: 24 },
-  ];
+  // One non-shadow-casting cozy warm amber practical light that follows the
+  // focus. Every point light is another iteration of the per-fragment light
+  // loop, so three of them cost nearly half the frame for a barely
+  // different look.
+  const cozyOffsets = [{ dx: 0, dy: 4.5, dz: 0, color: 0xffa652, dist: 26 }];
   const cozyLights = cozyOffsets.map((cfg) => {
     const pt = new THREE.PointLight(cfg.color, 0, cfg.dist, 1.5);
     pt.castShadow = false;
@@ -127,8 +129,16 @@ export function setupClayLighting(
   // The lantern pool: warm lights scattered around the focus on a golden
   // angle spiral, so the night reads as a street with lamps in it rather
   // than as a uniform blue sheet.
+  // The lantern pool: warm lights scattered around the focus on a golden
+  // angle spiral, so the night reads as a street with lamps in it rather
+  // than as a uniform blue sheet.
+  //
+  // It is built only for the presets that actually light up. Leaving eight
+  // lamps in the scene at midday meant every fragment of every frame walked
+  // eight lights that emitted nothing.
   const lanternLights: THREE.PointLight[] = [];
-  if (!isSoftwareGl) {
+
+  const buildLanterns = () => {
     for (let i = 0; i < LANTERN_COUNT; i++) {
       const angle = i * 2.399963 + 0.7;
       const radius = 2.6 + (i % 3) * 0.85;
@@ -142,7 +152,15 @@ export function setupClayLighting(
       scene.add(pt);
       lanternLights.push(pt);
     }
-  }
+  };
+
+  const dropLanterns = () => {
+    for (const light of lanternLights) {
+      scene.remove(light);
+      light.dispose();
+    }
+    lanternLights.length = 0;
+  };
 
   // Infinite clay ground plane
   const groundGeo = new THREE.PlaneGeometry(900, 900);
@@ -219,6 +237,11 @@ export function setupClayLighting(
       .normalize()
       .multiplyScalar(preset.sunDistance);
 
+    if (preset.lanternEnergy > 0) {
+      if (lanternLights.length === 0 && !isSoftwareGl) buildLanterns();
+    } else if (lanternLights.length > 0) {
+      dropLanterns();
+    }
     for (let i = 0; i < cozyLights.length; i++) {
       cozyLights[i].intensity = preset.cozyEnergy * (COZY_BASE_INTENSITY[i] / COZY_BASE_INTENSITY[0]);
     }

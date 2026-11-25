@@ -1,6 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { DataRegistry } from '../core/data_registry.ts';
 import type { HeightProfile, PlaceDefinition, TileDefinition } from '../core/types.ts';
+import {
+  buildPlacementCatalogue,
+  CREATIVE_SECTIONS,
+} from '../games/creative/catalog.ts';
 
 interface EditorPanelProps {
   registry: DataRegistry;
@@ -46,6 +50,9 @@ export function EditorPanel({
   const [jsonBuffer, setJsonBuffer] = useState('');
   const [customTileName, setCustomTileName] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [openSection, setOpenSection] = useState<string>(CREATIVE_SECTIONS[0]);
+
+  const catalogue = useMemo(() => buildPlacementCatalogue(registry), [registry]);
 
   const handleRegen = () => {
     const num = Math.max(1, parseInt(seedInput, 10) || 1);
@@ -144,11 +151,11 @@ export function EditorPanel({
         </div>
       </div>
 
-      {/* Tile Brush */}
+      {/* Catalogue */}
       <div className="flex flex-col gap-2 border-t border-[#222526]/10 pt-3 dark:border-[#EAE8E3]/12">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-[#686661] dark:text-[#A1A6B3]">
-            Tile Brush (LMB Place / RMB Remove)
+            Catalogue (LMB Place / RMB Remove)
           </span>
           <button
             onClick={onToggleOpenWorld}
@@ -157,25 +164,53 @@ export function EditorPanel({
             {openWorld ? 'Open' : 'Bounded'}
           </button>
         </div>
+
+        <div className="flex flex-wrap gap-1">
+          {CREATIVE_SECTIONS.map((section) => {
+            const count = catalogue.filter((e) => e.section === section).length;
+            const active = section === openSection;
+            return (
+              <button
+                key={section}
+                onClick={() => setOpenSection(section)}
+                style={active ? { backgroundColor: accentColor, color: '#FFFFFF' } : undefined}
+                className={`rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                  active
+                    ? 'border-transparent'
+                    : 'border-[#222526]/10 bg-white text-[#222526] hover:bg-[#E6E4DF] dark:border-[#EAE8E3]/12 dark:bg-[#2A2F3D] dark:text-[#EAE8E3] dark:hover:bg-[#353B4C]'
+                }`}
+              >
+                {section} <span className="opacity-70">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+
         <div className="grid grid-cols-2 gap-1">
-          {registry.tiles.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => onSelectTile(t.id)}
-              style={
-                t.id === selectedTileId
-                  ? { backgroundColor: '#1F2D2E', borderColor: accentColor, color: '#FFF' }
-                  : undefined
-              }
-              className={`truncate rounded-md border px-2 py-1 text-left text-[11px] font-medium ${
-                t.id === selectedTileId
-                  ? ''
-                  : 'border-[#222526]/10 bg-white text-[#222526] hover:bg-[#E6E4DF] dark:border-[#EAE8E3]/12 dark:bg-[#2A2F3D] dark:text-[#EAE8E3] dark:hover:bg-[#353B4C]'
-              }`}
-            >
-              {t.name}
-            </button>
-          ))}
+          {catalogue
+            .filter((e) => e.section === openSection)
+            .map((entry) => (
+              <button
+                key={entry.id}
+                title={entry.blurb}
+                onClick={() => {
+                  onSelectTile(entry.id);
+                  setStatusMsg(`${entry.name} selected`);
+                }}
+                style={
+                  entry.id === selectedTileId
+                    ? { backgroundColor: '#1F2D2E', borderColor: accentColor, color: '#FFF' }
+                    : undefined
+                }
+                className={`truncate rounded-md border px-2 py-1 text-left text-[11px] font-medium ${
+                  entry.id === selectedTileId
+                    ? ''
+                    : 'border-[#222526]/10 bg-white text-[#222526] hover:bg-[#E6E4DF] dark:border-[#EAE8E3]/12 dark:bg-[#2A2F3D] dark:text-[#EAE8E3] dark:hover:bg-[#353B4C]'
+                }`}
+              >
+                {entry.name}
+              </button>
+            ))}
         </div>
 
         <div className="mt-1 flex gap-1">

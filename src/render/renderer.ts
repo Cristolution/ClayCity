@@ -9,6 +9,7 @@ import { setupClayLighting, type ClayLightingRig } from './lighting.ts';
 import { ClayMaterialLibrary } from './materials.ts';
 import { buildPropMesh } from './prop_mesh.ts';
 import { buildRoadRibbon } from './road_ribbon.ts';
+import { getSupportYAt } from '../sim/physics.ts';
 import { createTilePreviewGroup, InstancedTileMesher } from './tile_mesher.ts';
 import { animateVehicleRig, buildVehicleRig, type VehicleRig } from './vehicle_mesh.ts';
 
@@ -73,7 +74,9 @@ export class ClayWorldRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : // A high-DPI display quadruples the fragments at a ratio of 2, and the
+    // frame is fill-rate bound. 1.5 keeps it sharp for a third of the cost.
+    Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -402,18 +405,22 @@ export class ClayWorldRenderer {
       mesh.geometry.dispose();
     }
     for (const ribbon of this.world.roadRibbons) {
-      const geo = buildRoadRibbon(ribbon.points, ribbon.width);
-      const asphalt = new THREE.Mesh(geo.asphalt, this.materials.recessDark);
-      const kerbs = new THREE.Mesh(geo.kerbs, this.materials.claySecondary);
-      const dashes = new THREE.Mesh(geo.dashes, this.materials.clayPrimary);
-      // The ribbon is one mesh spanning the whole circuit, so its bounding
-      // sphere is larger than the frustum is likely to be near the far side
-      // of the track. Culling it would make the road vanish from one end.
-      for (const mesh of [asphalt, kerbs, dashes]) {
-        mesh.frustumCulled = false;
-        mesh.receiveShadow = true;
+      // The road follows the terrain it is laid on, section by section, so it
+      // neither floats above the ground nor sinks into the town's clay.
+      const chunks = buildRoadRibbon(ribbon.points, ribbon.width, {
+        groundY: (x, z) => getSupportYAt(this.world, x, z, 6),
+      });
+      for (const chunk of chunks) {
+        const asphalt = new THREE.Mesh(chunk.asphalt, this.materials.recessDark);
+        const kerbs = new THREE.Mesh(chunk.kerbs, this.materials.claySecondary);
+        const dashes = new THREE.Mesh(chunk.dashes, this.materials.clayPrimary);
+        // The ribbon is split into chunks, so the frustum can cull the part of
+        // the circuit that is behind the camera.
+        for (const mesh of [asphalt, kerbs, dashes]) {
+          mesh.receiveShadow = true;
+        }
+        this.roadGroup.add(asphalt, kerbs, dashes);
       }
-      this.roadGroup.add(asphalt, kerbs, dashes);
     }
   }
 

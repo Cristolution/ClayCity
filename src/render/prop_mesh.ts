@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import type { PropState } from '../core/types.ts';
+import gearJson from '../../data/gear/gear.json';
+import type { GearDefinition, PropState } from '../core/types.ts';
+import { buildGearMesh } from './gear_mesh.ts';
 import {
   buildArmyCarrier,
   buildArmyGunTurret,
@@ -59,16 +61,44 @@ function teamParts(prop: PropState, materials: ClayMaterialLibrary): ClayParts {
 
 // --- The catalogue pieces ---------------------------------------------------------
 
+/**
+ * The gun display: a clay plinth with the weapon standing on it, ready to be
+ * picked up.
+ */
+function buildGunDisplay(gearId: string, materials: ClayMaterialLibrary): THREE.Group | null {
+  const gear = (gearJson as GearDefinition[]).find((g) => g.id === gearId);
+  if (!gear) return null;
+
+  const group = new THREE.Group();
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.7, 0.5), materials.claySecondary);
+  plinth.position.y = 0.35;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  group.add(plinth);
+
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.05, 0.6), materials.clayTrim);
+  cap.position.y = 0.72;
+  group.add(cap);
+
+  const gun = buildGearMesh(gear, materials);
+  gun.scale.setScalar(1.5);
+  gun.rotation.x = -Math.PI / 2;
+  gun.position.y = 0.76;
+  group.add(gun);
+
+  return group;
+}
+
 function buildCatalogueProp(
   id: string,
   prop: PropState,
   materials: ClayMaterialLibrary,
 ): THREE.Group | null {
+  if (id.startsWith('gear:')) return buildGunDisplay(id.slice(5), materials);
   const spec = propSpec(id);
   if (!spec) return null;
   const parts = teamParts(prop, materials);
   const group = new THREE.Group();
-
   switch (id) {
     case 'crate':
       group.add(clayBox(parts, 'Body', 1.2, 1.2, 1.2, 0, 0.6, 0));
@@ -390,7 +420,10 @@ export function buildPropMesh(prop: PropState, materials: ClayMaterialLibrary): 
   if (catalogue) {
     g.add(catalogue);
     g.position.set(prop.position.x, prop.position.y, prop.position.z);
-    g.rotation.y = prop.yaw ?? 0;
+    // A defence tower is turned by its own head, so the body keeps its
+    // heading and the head takes the aim.
+    const id = propInstanceId(prop) ?? '';
+    g.rotation.y = id.startsWith('tower_') ? 0 : (prop.yaw ?? 0);
     return g;
   }
 
