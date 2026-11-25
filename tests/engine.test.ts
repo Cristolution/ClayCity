@@ -59,6 +59,8 @@ describe('Clay Engine Core & Generators', () => {
     expect(g1.crates.length).toBe(g2.crates.length);
   });
 
+  // Generating a hundred worlds is close to vitest's five second default,
+  // and it times out whenever the machine is busy with anything else.
   it('100 seeds across generators yield 0 disconnected spawns', () => {
     const places = [
       defaultRegistry.getPlace('summit_climb')!,
@@ -76,7 +78,7 @@ describe('Clay Engine Core & Generators', () => {
       expect(res.disconnectedZones).toEqual([]);
       expect(res.valid).toBe(true);
     }
-  });
+  }, 30_000);
 
   it('Place serialization round-trip preserves grid hash and metadata', () => {
     const place = defaultRegistry.getPlace('olive_press')!;

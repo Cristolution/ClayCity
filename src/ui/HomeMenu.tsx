@@ -401,7 +401,9 @@ export function HomeMenu({
               )}
             </div>
 
-            <div className="mt-6 flex items-center gap-3">
+            {/* The primary action stays pinned to the bottom of the card, so it
+                never scrolls away when the map maker is open above it. */}
+            <div className="sticky bottom-0 -mx-7 mt-6 flex items-center gap-3 border-t border-[#222526]/10 bg-[#F8F7F4] px-7 py-4 dark:border-[#EAE8E3]/12 dark:bg-[#1F232D]">
               <button
                 onClick={() => onPlay(activeGame.id, activePlace.id, selectedSeed)}
                 style={{ backgroundColor: accentColor }}

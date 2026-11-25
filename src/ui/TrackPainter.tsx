@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eraser, PenLine, X } from 'lucide-react';
 import { drawPath, type PathDrawOptions } from '../gen/path_draw.ts';
 import type { Vec3 } from '../core/types.ts';
@@ -40,6 +40,15 @@ export function TrackPainter({
 }: TrackPainterProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [live, setLive] = useState<Vec3[] | null>(null);
+
+  // Escape closes a modal, as it does everywhere else in the interface.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const width = Math.max(1, bounds.maxX - bounds.minX);
   const depth = Math.max(1, bounds.maxZ - bounds.minZ);
@@ -183,12 +192,31 @@ export function TrackPainter({
           <svg
             ref={svgRef}
             viewBox="0 0 1000 1000"
-            className="aspect-square w-full cursor-crosshair touch-none select-none rounded-[10px] border border-[#222526]/12 bg-[#F2F1ED] dark:border-[#EAE8E3]/12 dark:bg-[#141820]"
+            aria-label="Circuit painter"
+            className="aspect-square w-full cursor-crosshair touch-none select-none rounded-[10px] border border-[#222526]/12 bg-[#EDEBE5] dark:border-[#EAE8E3]/12 dark:bg-[#141820]"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
           >
-            {/* The place's own paths, for context */}
+            {/* A metre grid, so the plan reads as a plan */}
+            {Array.from({ length: Math.floor(span) + 1 }, (_, i) => (
+              <g key={i} stroke="#222526" strokeOpacity={0.07} strokeWidth={1}>
+                <line
+                  x1={((i - (originX - bounds.minX)) / span) * 1000}
+                  y1={0}
+                  x2={((i - (originX - bounds.minX)) / span) * 1000}
+                  y2={1000}
+                />
+                <line
+                  x1={0}
+                  y1={((i - (originZ - bounds.minZ)) / span) * 1000}
+                  x2={1000}
+                  y2={((i - (originZ - bounds.minZ)) / span) * 1000}
+                />
+              </g>
+            ))}
+
+            {/* The place's own streets, for context */}
             {referencePaths?.map((path, i) => (
               <polyline
                 key={i}
@@ -199,9 +227,9 @@ export function TrackPainter({
                   })
                   .join(' ')}
                 fill="none"
-                stroke="#C9C6BE"
-                strokeWidth={4}
-                strokeDasharray="10 10"
+                stroke="#9A968C"
+                strokeWidth={7}
+                strokeLinejoin="round"
               />
             ))}
             {/* The drawn path */}

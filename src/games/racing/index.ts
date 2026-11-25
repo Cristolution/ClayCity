@@ -44,6 +44,11 @@ export class RacingGameMode implements GameMode {
   readonly manifest: GameModeManifest = defaultRegistry.getGame('racing')!;
 
   private track!: TrackSpline;
+
+  /** The circuit being raced, so a caller can check which line was chosen. */
+  get circuit(): TrackSpline {
+    return this.track;
+  }
   private trackDef!: TrackDefinition;
   private racers: Racer[] = [];
   private totalLaps = TOTAL_LAPS;

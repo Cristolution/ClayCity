@@ -356,10 +356,11 @@ thirteen meshes to five.
   the left arm does not yet support the barrel the way the reference does.
 - **Per-mode asset sets.** The strategy and defence pieces exist in the
   catalogue; they need their own models rather than standing in for blocks.
-- **The path drawer is not yet in the interface.** The engine, the painter and
-  the mode wiring are all in place; the button is on the place and seed
-  screen for racing and tower defense, and the drawn line wins over the
-  authored one.
+- **The path drawer works but wants more.** The engine, the painter and the
+  mode wiring are all in place, the button is on the place and seed screen for
+  racing and tower defense, and the drawn line wins over the authored one. It
+  still needs the town to be generated *around* the drawn road rather than
+  beside it.
 - **A spatial hash** for the actors and props. The per-frame scans are
   O(n²) and cost about 0.3 ms at today's actor counts, but they are the
   thing that will bite when the mode sizes go up.

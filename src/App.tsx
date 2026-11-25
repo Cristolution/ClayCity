@@ -400,7 +400,9 @@ export default function App() {
       setScreen('play');
       loopRef.current.reset();
     },
-    [buildContext],
+    // The drawn path has to be in here, or the session would always start
+    // with the path as it was when this callback was made.
+    [buildContext, drawnPath],
   );
 
   // Wire LAN client callbacks
