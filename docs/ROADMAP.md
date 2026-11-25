@@ -293,6 +293,80 @@ never ships it. This engine already has its own WFC and Markov implementation in
 
 ## Phase 7 — Audio (next)
 
+---
+
+## Phase 8 — The loud, obvious faults (complete)
+
+A pass over the whole game looking for what a player would call broken, rather
+than what a design document would call missing.
+
+### The shooters were silent
+The AI's burst-fire cadence encoded its phase in the sign of a timer that only
+ever counted down, so the recovery branch could never run. Every actor fired one
+burst at the start of its life and then stayed silent for the rest of the
+round. The phase is a flag of its own now.
+
+### The road was broken four ways
+- a metre of missing tarmac at the start/finish line, because the ribbon never
+  closed the loop;
+- the left kerb wound backwards, so it faced down, was lit as if it were under
+  the road and was culled from above;
+- the centre line drawn as two nine-centimetre stubs with a nine-decimetre gap,
+  because the length and width constants were used swapped;
+- the ribbon sat at the highest point of the whole circuit, so it floated three
+  metres in the air on one track and sank into the town's clay on another.
+
+The ribbon now closes the loop, wraps its frame at the seam like the spline
+the kart drives on, follows the terrain section by section, and is split into
+chunks so the frustum can cull it.
+
+### The circuit ran beside the city
+The authored track files were drawn against a much larger map than the generator
+produces — harbour_loop's circuit spanned 126 by 94 metres against a 52 by 52
+town — so it ran across open ground with the town's real street network
+sitting unused next to it. The place's own path is already a closed loop
+through the streets, and the road tiles are already laid along it, so it is
+now the preferred circuit.
+
+### The climb was never played
+A climb-up and a vault share the move id `parkour_vault`, and the pose
+selector checked the move id first, so a climb-up played the vault pose: the
+arms never went overhead and the character never stepped over the lip.
+
+### Creative mode had no guns or cars
+It now has a placement catalogue covering **16 blocks, 10 vehicles, 12 guns,
+5 strategy buildings, 3 defence towers and 31 props**, and the pieces are
+real: a vehicle is drivable with the same controller the racing mode uses, and
+a gun is a display you can take and fire. The left mouse button no longer
+places a tile *and* fires, and every tile is in the hotbar rather than eight
+of sixteen.
+
+### The frame cost
+One practical light instead of three; the lantern pool only built for the
+presets that light up; a 1024 shadow map over the map rather than the world;
+the pixel ratio capped at 1.5; the combat VFX pooled so a shot no longer
+compiles a shader; and the weapon meshes merged, which takes a rifle from
+thirteen meshes to five.
+
+---
+
+## Phase 9 — Still to come
+
+- **The gun hold.** The weapon is in the right hand and the pose reads, but
+  the left arm does not yet support the barrel the way the reference does.
+- **Per-mode asset sets.** The strategy and defence pieces exist in the
+  catalogue; they need their own models rather than standing in for blocks.
+- **The path drawer is not yet in the interface.** The engine, the painter and
+  the mode wiring are all in place; the button is on the place and seed
+  screen for racing and tower defense, and the drawn line wins over the
+  authored one.
+- **A spatial hash** for the actors and props. The per-frame scans are
+  O(n²) and cost about 0.3 ms at today's actor counts, but they are the
+  thing that will bite when the mode sizes go up.
+- **A DDA voxel traversal** for `raycastTiles`, which currently walks the
+  world in eight-centimetre steps and builds a string key per step.
+
+
 The reference's bus layout — Music / SFX / Ambience, built in code with no preset
 file — plus a 10-voice SFX pool that picks a random variant with pitch jitter, so
 a burst of gunfire is not the same sample ten times. Footsteps switch by surface.
