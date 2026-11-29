@@ -552,6 +552,12 @@ export interface PropState {
   level?: number;
   cooldown?: number;
   yaw?: number;
+  /**
+   * The direction a piece's turning head should face. A turret that does not
+   * track is half a turret, so the mode that owns the piece sets this each
+   * frame and the renderer turns the head.
+   */
+  aimYaw?: number;
 }
 
 export interface WorldTileGrid {

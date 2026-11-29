@@ -178,10 +178,12 @@ export class TowerDefenseGameMode implements GameMode {
     for (const prop of ctx.world.props) {
       if (prop.kind !== 'tower' || !prop.active) continue;
       prop.cooldown = Math.max(0, (prop.cooldown ?? 0) - dt);
-      if (prop.cooldown > 0) continue;
 
+      // The head tracks the nearest creep whether or not the tower is ready
+      // to fire, so it is seen to line up on its target instead of freezing
+      // between shots.
       let bestTarget = null;
-      let bestDist = 10.0;
+      let bestDist = 12.0;
       for (const a of ctx.world.actors) {
         if (!a.alive || a.team !== 'creeps') continue;
         const d = distXZ(prop.position, a.position);
@@ -190,6 +192,14 @@ export class TowerDefenseGameMode implements GameMode {
           bestTarget = a;
         }
       }
+      if (bestTarget) {
+        prop.aimYaw = Math.atan2(
+          bestTarget.position.x - prop.position.x,
+          bestTarget.position.z - prop.position.z,
+        );
+      }
+      if (prop.cooldown > 0) continue;
+
       if (bestTarget) {
         prop.cooldown = 0.6;
         ctx.world.events.emit('combat:tracer', {

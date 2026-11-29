@@ -308,9 +308,20 @@ export class ClayWorldRenderer {
       } else if (p.kind === 'hq') {
         const radar = mesh.getObjectByName('radarDish');
         if (radar) radar.rotation.y += dt * 1.25;
-      } else if (p.kind === 'turret' && p.yaw !== undefined) {
-        const head = mesh.getObjectByName('turretHead');
-        if (head) head.rotation.y = p.yaw;
+      } else {
+        // A piece with a turning head aims it: at a target when the mode set
+        // one, and at its own heading otherwise. The army pieces name their
+        // head 'turret' and the defence towers name it 'turretHead'.
+        const aim = p.aimYaw ?? p.yaw;
+        if (aim !== undefined) {
+          for (const name of ['turretHead', 'turret']) {
+            const head = mesh.getObjectByName(name);
+            if (head) {
+              head.rotation.y = aim;
+              break;
+            }
+          }
+        }
       }
       if (p.maxHealth && p.maxHealth > 0) {
         const hpFill = mesh.getObjectByName('hpFill');
