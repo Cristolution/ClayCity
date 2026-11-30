@@ -538,9 +538,17 @@ export function buildCharacterRig(
   const leftElbow = leftArmRig.elbow;
   const rightElbow = rightArmRig.elbow;
 
+  // The weapon hangs off the character's **right** hand.
+  //
+  // The rig names its arm groups by side, and because the character faces +Z
+  // its `leftArm` is on the -X side, which is the character's right. The
+  // weapon used to sit in the other hand, on the far side of the body from
+  // the supporting arm, which put the handguard 0.7 m from the supporting
+  // shoulder when the arms are only 0.5 m long: the support hand could not
+  // reach it at all, so the weapon was only ever held one-handed.
   const weaponAnchor = new THREE.Group();
   weaponAnchor.position.set(0, -0.23, 0.1);
-  rightElbow.add(weaponAnchor);
+  leftElbow.add(weaponAnchor);
 
   // Legs with knee pad & boots. Thigh, shin and foot are separate so the
   // knee and the ankle can bend.
@@ -673,19 +681,108 @@ const AIMABLE: PoseName[] = ['idle', 'move', 'rise', 'fall', 'land'];
  * recoil and the reload tilt folded in, and the left arm comes up to support
  * the barrel while aiming down sights.
  */
-function buildAimPose(actor: ActorState): Pose {
+const FORWARD = new THREE.Vector3(0, 0, 1);
+const _aimDir = new THREE.Vector3();
+const _rootQuat = new THREE.Quaternion();
+const _targetQuat = new THREE.Quaternion();
+const _parentQuat = new THREE.Quaternion();
+const _localQuat = new THREE.Quaternion();
+
+/**
+ * Turns the weapon's anchor so the barrel points along the character's
+ * forward, tilted by the aim pitch and kicked by the recoil.
+ *
+ * The anchor hangs off the forearm and the arm swings sideways as well as
+ * forward, so the orientation is worked out against the arm's real world
+ * rotation rather than by adding up the angles along the chain.
+ */
+function aimWeapon(
+  rig: CharacterRig,
+  actor: ActorState,
+  step: number,
+): void {
+  const kick =
+    (actor.fireCooldown > 0 ? Math.min(0.28, actor.fireCooldown * 1.4) : 0) -
+    (actor.reloadingTimer > 0 ? 0.55 : 0);
+  const pitch = actor.pitch + kick;
+
+  // The direction the barrel should point, in the character's own frame.
+  _aimDir.set(0, Math.sin(pitch), Math.cos(pitch));
+  rig.root.updateMatrixWorld(true);
+  rig.root.getWorldQuaternion(_rootQuat);
+  _aimDir.applyQuaternion(_rootQuat);
+
+  // A rotation that takes the barrel's own forward onto that direction.
+  _targetQuat.setFromUnitVectors(FORWARD, _aimDir);
+
+  // And the local rotation that puts it there, given where the arm is.
+  const parent = rig.weaponAnchor.parent;
+  if (!parent) return;
+  parent.getWorldQuaternion(_parentQuat);
+  _localQuat.copy(_parentQuat).invert().multiply(_targetQuat);
+
+  rig.weaponAnchor.quaternion.slerp(_localQuat, 1 - Math.exp(-18 * step));
+}
+
+/**
+ * The weapon layer: the right arm holds the grip and the left arm supports the
+ * barrel under the handguard.
+ *
+ * The gun's origin is at the grip, with the barrel running forward along the
+ * weapon's own +Z, and it hangs off the forearm. So raising the arm to aim
+ * used to swing the barrel up with it, and the weapon ended up pointing over
+ * the character's head. The anchor now cancels the arm's base swing and adds
+ * the aim pitch instead, so the barrel points where the character is looking
+ * while the arm does the work of bringing the weapon up.
+ */
+interface AimLayer {
+  pose: Pose;
+  /** The gun's local pitch, in the anchor's own frame. */
+  anchorX: number;
+}
+
+function buildAimLayer(actor: ActorState): AimLayer {
   const ads = actor.adsBlend ?? 0;
   const recoil = actor.fireCooldown > 0 ? Math.min(0.28, actor.fireCooldown * 1.4) : 0;
   const reload = actor.reloadingTimer > 0 ? 0.55 : 0;
+  // A weapon that is merely carried is still held with both hands; aiming
+  // down the sights only tightens the hold.
+  const tight = ads > 0.2;
+
+  // The arm's swing, and the swing it would have without the recoil and the
+  // reload. The anchor cancels the base and leaves those two in, so the muzzle
+  // kicks on a shot and dips during a reload.
   const armX = 1.22 - actor.pitch * 0.75 + ads * 0.24 - recoil + reload;
-  const aiming = ads > 0.2;
+  const elbowX = 1.9 - ads * 0.3;
+  const baseArmX = 1.22 - actor.pitch * 0.75 + ads * 0.24;
+  const baseElbowX = 1.9 - ads * 0.3;
+
+  // The pose angles are written negated, so the arm's actual rotations are
+  // the negations of the pose values.
+  const actualArmX = -armX;
+  const actualElbowX = -elbowX;
+  const baseActualArmX = -baseArmX;
+  const baseActualElbowX = -baseElbowX;
+
+  const anchorX =
+    -actor.pitch -
+    (baseActualArmX + baseActualElbowX) +
+    (actualArmX - baseActualArmX);
+
   return {
-    spine: [0.12, 0.35 - ads * 0.2, 0],
-    neck: [0, -0.3, 0],
-    shoulderL: [aiming ? 1.15 - actor.pitch * 0.6 : 0.6, 0, -0.1],
-    elbowL: [aiming ? 0.2 : 0.5, 0, 0],
-    shoulderR: [armX, 0, 0.2 - ads * 0.2],
-    elbowR: [1.9 - ads * 0.3, 0, 0],
+    pose: {
+      spine: [0.12, 0.35 - ads * 0.2, 0],
+      neck: [0, -0.3, 0],
+      // The support arm is the character's left, on the +X side, so it reaches
+      // across the body and under the barrel: a negative Z swings it inward.
+      shoulderR: [1.9 - actor.pitch * 0.45, 0, -1.1],
+      elbowR: [0, 0, 0],
+      // The gun arm brings the weapon in toward the body's centre line, so
+      // the support hand can reach as far as the handguard.
+      shoulderL: [armX, 0, 1.4],
+      elbowL: [elbowX, 0, 0],
+    },
+    anchorX,
   };
 }
 
@@ -826,9 +923,17 @@ export function animateCharacterRig(
   const hasWeapon = actor.gearIds.length > 0;
   const canAim = hasWeapon && AIMABLE.includes(active);
   anim.aimWeight = lerp(anim.aimWeight, canAim ? 1 : 0, 1 - Math.exp(-14 * step));
+  const aim = buildAimLayer(actor);
   if (anim.aimWeight > 0.001) {
-    blended = overlayPose(blended, buildAimPose(actor), anim.aimWeight, AIM_JOINTS);
+    blended = overlayPose(blended, aim.pose, anim.aimWeight, AIM_JOINTS);
   }
+  // The gun's anchor turns the barrel to where the character is looking.
+  //
+  // It has to be computed against the arm's actual world orientation: the
+  // arm swings sideways as well as forward, so the angles along the chain do
+  // not simply add up, and working them out by hand sent the barrel over
+  // the character's head.
+  aimWeapon(rig, actor, step);
 
   if (actor.activeMoveId === 'melee_swing') {
     const t = clamp(1 - actor.activeMoveTimer / 0.38, 0, 1);
