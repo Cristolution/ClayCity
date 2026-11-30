@@ -5,7 +5,7 @@ import type { EngineEvent, GameModeManifest, Vec3 } from '../../core/types.ts';
 import { stepAIActor } from '../../sim/ai.ts';
 import { stepActorCombat, stepProjectiles } from '../../sim/combat.ts';
 import { stepCharacterController } from '../../sim/controller.ts';
-import { NavGrid } from '../../sim/nav.ts';
+import { getNavGrid, NavGrid } from '../../sim/nav.ts';
 
 export class CtfGameMode implements GameMode {
   readonly manifest: GameModeManifest = defaultRegistry.getGame('ctf')!;
@@ -21,7 +21,7 @@ export class CtfGameMode implements GameMode {
   private ended = false;
 
   init(ctx: GameContext): void {
-    this.nav = new NavGrid(ctx.world);
+    this.nav = getNavGrid(ctx.world);
     this.scoreBlue = 0;
     this.scoreRed = 0;
     this.timeLeft = 240;

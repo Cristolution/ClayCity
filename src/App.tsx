@@ -37,7 +37,7 @@ import {
 } from './net/map_storage.ts';
 import type { ClayTimeOfDay } from './render/clay_shader.ts';
 import { ClayWorldRenderer } from './render/renderer.ts';
-import { NavGrid, findPathAStar } from './sim/nav.ts';
+import { findPathAStar, getNavGrid, NavGrid } from './sim/nav.ts';
 import { findSafeGroundY, raycastTiles } from './sim/physics.ts';
 import { Catalog } from './ui/Catalog.tsx';
 import { TrackPainter } from './ui/TrackPainter.tsx';
@@ -194,7 +194,7 @@ export default function App() {
       },
       findSafeGroundY: (x: number, z: number) => findSafeGroundY(world, x, z),
       findNearestNavStep: (from: Vec3, to: Vec3) => {
-        if (!navRef.current) navRef.current = new NavGrid(world);
+        if (!navRef.current) navRef.current = getNavGrid(world);
         const path = findPathAStar(navRef.current, from, to);
         if (path.length === 0) return null;
         const p = path[0];
@@ -359,7 +359,7 @@ export default function App() {
       modeRef.current?.dispose(buildContext(worldRef.current));
       modeRef.current = newMode;
       worldRef.current = world;
-      navRef.current = new NavGrid(world);
+      navRef.current = getNavGrid(world);
 
       world.events.on('*', (evt) => {
         modeRef.current.onEvent(evt, buildContext(world));

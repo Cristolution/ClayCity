@@ -5,7 +5,7 @@ import type { EngineEvent, GameModeManifest, Vec2, Vec3 } from '../../core/types
 import { stepAIActor } from '../../sim/ai.ts';
 import { applyDamage, stepActorCombat } from '../../sim/combat.ts';
 import { stepCharacterController } from '../../sim/controller.ts';
-import { NavGrid } from '../../sim/nav.ts';
+import { getNavGrid, NavGrid } from '../../sim/nav.ts';
 
 function distPointToSegmentXZ(px: number, pz: number, a: Vec2, b: Vec2): number {
   const vx = b.x - a.x;
@@ -33,7 +33,7 @@ export class TowerDefenseGameMode implements GameMode {
   private ended = false;
 
   init(ctx: GameContext): void {
-    this.nav = new NavGrid(ctx.world);
+    this.nav = getNavGrid(ctx.world);
     this.gold = 160;
     this.baseHealth = 20;
     this.wave = 1;

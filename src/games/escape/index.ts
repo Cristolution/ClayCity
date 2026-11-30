@@ -5,7 +5,7 @@ import type { EngineEvent, GameModeManifest, Vec3 } from '../../core/types.ts';
 import { stepAIActor } from '../../sim/ai.ts';
 import { stepActorCombat, stepProjectiles } from '../../sim/combat.ts';
 import { stepCharacterController } from '../../sim/controller.ts';
-import { NavGrid } from '../../sim/nav.ts';
+import { getNavGrid, NavGrid } from '../../sim/nav.ts';
 import { stepVehicle } from '../../sim/vehicle.ts';
 
 export class EscapeGameMode implements GameMode {
@@ -19,7 +19,7 @@ export class EscapeGameMode implements GameMode {
   private ended = false;
 
   init(ctx: GameContext): void {
-    this.nav = new NavGrid(ctx.world);
+    this.nav = getNavGrid(ctx.world);
     this.wantedLevel = 1;
     this.spawnTimer = 6;
     this.elapsed = 0;

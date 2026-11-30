@@ -5,7 +5,7 @@ import type { EngineEvent, GameModeManifest } from '../../core/types.ts';
 import { stepAIActor } from '../../sim/ai.ts';
 import { stepActorCombat, stepProjectiles } from '../../sim/combat.ts';
 import { stepCharacterController } from '../../sim/controller.ts';
-import { NavGrid } from '../../sim/nav.ts';
+import { getNavGrid, NavGrid } from '../../sim/nav.ts';
 
 export class SurvivalGameMode implements GameMode {
   readonly manifest: GameModeManifest = defaultRegistry.getGame('survival')!;
@@ -17,7 +17,7 @@ export class SurvivalGameMode implements GameMode {
   private ended = false;
 
   init(ctx: GameContext): void {
-    this.nav = new NavGrid(ctx.world);
+    this.nav = getNavGrid(ctx.world);
     this.wave = 1;
     this.elapsed = 0;
     this.crateTimer = 6;

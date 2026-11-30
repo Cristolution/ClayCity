@@ -14,7 +14,7 @@ import type {
 import type { WorldState } from '../../core/world.ts';
 import { stepAIActor, stepAIVehicle } from '../../sim/ai.ts';
 import { stepProjectiles } from '../../sim/combat.ts';
-import { NavGrid } from '../../sim/nav.ts';
+import { getNavGrid, NavGrid } from '../../sim/nav.ts';
 import {
   RtsCommander,
   makeOrder,
@@ -76,7 +76,7 @@ export class RtsGameMode implements GameMode {
   private stopKeyLatched = false;
 
   init(ctx: GameContext): void {
-    this.nav = new NavGrid(ctx.world);
+    this.nav = getNavGrid(ctx.world);
     this.resources = 320;
     this.buildKind = null;
     this.aiWaveTimer = 22;

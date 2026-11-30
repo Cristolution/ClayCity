@@ -212,6 +212,24 @@ function buildNavData(world: WorldState, data: NavGridData): void {
   }
 }
 
+/**
+ * The navigation grid for a world.
+ *
+ * Every mode built its own, so the measurements were shared but the search
+ * buffers were not: nine copies of the score arrays and the heap. One grid
+ * per world means one of everything.
+ */
+const navGrids = new WeakMap<WorldState, NavGrid>();
+
+export function getNavGrid(world: WorldState): NavGrid {
+  let grid = navGrids.get(world);
+  if (!grid) {
+    grid = new NavGrid(world);
+    navGrids.set(world, grid);
+  }
+  return grid;
+}
+
 export class NavGrid {
   private readonly data: NavGridData;
   private scratch: AStarScratch | null = null;

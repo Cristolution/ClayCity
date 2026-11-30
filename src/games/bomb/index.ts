@@ -5,7 +5,7 @@ import type { EngineEvent, GameModeManifest, Vec3 } from '../../core/types.ts';
 import { stepAIActor } from '../../sim/ai.ts';
 import { stepActorCombat, stepProjectiles } from '../../sim/combat.ts';
 import { stepCharacterController } from '../../sim/controller.ts';
-import { NavGrid } from '../../sim/nav.ts';
+import { getNavGrid, NavGrid } from '../../sim/nav.ts';
 
 export class BombGameMode implements GameMode {
   readonly manifest: GameModeManifest = defaultRegistry.getGame('bomb')!;
@@ -26,7 +26,7 @@ export class BombGameMode implements GameMode {
   private matchEnded = false;
 
   init(ctx: GameContext): void {
-    this.nav = new NavGrid(ctx.world);
+    this.nav = getNavGrid(ctx.world);
     this.round = 1;
     this.scoreBlue = 0;
     this.scoreRed = 0;
