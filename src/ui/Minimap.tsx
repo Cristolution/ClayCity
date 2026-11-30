@@ -9,14 +9,38 @@ interface MinimapProps {
   darkMode: boolean;
 }
 
+/**
+ * The minimap's static layer: the town's tiles, drawn once into a canvas the
+ * size of the world.
+ *
+ * It was being redrawn from all seven thousand tiles twenty times a second,
+ * every one of them asking the registry what each tile was, and then thrown
+ * away. The tiles barely change during a match, so they are drawn once and
+ * the result is blitted into place each frame.
+ */
+interface WorldLayer {
+  canvas: HTMLCanvasElement;
+  /** How many tiles the layer was drawn from, so a changed world redraws it. */
+  tileCount: number;
+  drawnAt: number;
+  dark: boolean;
+}
+
 export function Minimap({ world, accentColor, cameraYaw, tickVersion, darkMode }: MinimapProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const layerRef = useRef<WorldLayer | null>(null);
+  const lastDrawRef = useRef(0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    // The minimap does not need twenty frames a second.
+    const now = performance.now();
+    if (now - lastDrawRef.current < 90) return;
+    lastDrawRef.current = now;
 
     const size = 124;
     const half = size / 2;
@@ -41,21 +65,46 @@ export function Minimap({ world, accentColor, cameraYaw, tickVersion, darkMode }
     ctx.translate(half, half);
     ctx.rotate(mapRot);
 
-    // Draw occupied tile footprints around player
-    for (const t of world.grid.tiles.values()) {
-      if (t.y > 2) continue;
-      const dx = (t.x + 0.5 - px) * scale;
-      const dz = (t.z + 0.5 - pz) * scale;
-      if (Math.hypot(dx, dz) > half + 8) continue;
-      const def = world.registry.getTile(t.tileId);
-      const isRoad = def?.meshKind.startsWith('road_');
-      if (darkMode) {
-        ctx.fillStyle = isRoad ? '#2C323E' : '#586070';
-      } else {
-        ctx.fillStyle = isRoad ? '#D0CDC6' : '#9D9B95';
-      }
-      ctx.fillRect(dx - scale * 0.5, dz - scale * 0.5, scale + 0.4, scale + 0.4);
+    // The tiles, from the cached world layer.
+    const gw = Math.max(1, world.grid.width);
+    const gd = Math.max(1, world.grid.depth);
+    let layer = layerRef.current;
+    const stale =
+      !layer ||
+      layer.tileCount !== world.grid.tiles.size ||
+      layer.dark !== darkMode ||
+      now - layer.drawnAt > 1000;
+    if (!layer || layer.canvas.width !== gw || layer.canvas.height !== gd) {
+      const wc = document.createElement('canvas');
+      wc.width = gw;
+      wc.height = gd;
+      layer = { canvas: wc, tileCount: -1, drawnAt: 0, dark: darkMode };
+      layerRef.current = layer;
     }
+    if (stale) {
+      const wctx = layer.canvas.getContext('2d');
+      if (wctx) {
+        wctx.clearRect(0, 0, gw, gd);
+        for (const t of world.grid.tiles.values()) {
+          if (t.y > 2) continue;
+          const def = world.registry.getTile(t.tileId);
+          const isRoad = def?.meshKind.startsWith('road_');
+          wctx.fillStyle = darkMode
+            ? isRoad
+              ? '#2C323E'
+              : '#586070'
+            : isRoad
+              ? '#D0CDC6'
+              : '#9D9B95';
+          wctx.fillRect(t.x, t.z, 1, 1);
+        }
+        layer.tileCount = world.grid.tiles.size;
+        layer.drawnAt = now;
+        layer.dark = darkMode;
+      }
+    }
+    // The layer is drawn in world metres and scaled into place here.
+    ctx.drawImage(layer.canvas, -px, -pz, gw * scale, gd * scale);
 
     // Draw RTS base buildings / towers
     for (const p of world.props) {
