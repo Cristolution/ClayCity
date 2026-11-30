@@ -901,7 +901,15 @@ export function animateCharacterRig(
     anim.poseWeights[name] = w < 0.002 ? 0 : w;
   }
 
-  const moveU = actor.moveTime > 0 ? clamp(actor.moveT / actor.moveTime, 0, 1) : 0;
+  // The traversal's progress is interpolated between the last two simulation
+  // states, so a climb plays smoothly on a display that is faster than the
+  // sixty hertz simulation. Without this the pose holds its value for a
+  // frame and then jumps, which reads as the climb stuttering.
+  const simDt = 1 / 60;
+  const moveU =
+    actor.moveTime > 0
+      ? clamp((actor.moveT - simDt + alpha * simDt) / actor.moveTime, 0, 1)
+      : 0;
   const ctx: PoseContext = {
     time: anim.time,
     runPhase: anim.runPhase,

@@ -110,3 +110,45 @@ describe('Pose selection', () => {
     expect(end.root![1]).toBeCloseTo(0, 3);
   });
 });
+
+describe('Traversal progress', () => {
+  it('is interpolated between the last two simulation states', async () => {
+    const THREE = await import('three');
+    const { defaultRegistry } = await import('../src/core/data_registry.ts');
+    const { WorldState } = await import('../src/core/world.ts');
+    const { animateCharacterRig, buildCharacterRig } = await import('../src/render/character_mesh.ts');
+    const { ClayMaterialLibrary } = await import('../src/render/materials.ts');
+
+    const world = new WorldState(defaultRegistry, 1);
+    const actor = world.spawnActor({
+      isPlayer: true,
+      characterId: 'clay_knight',
+      team: 'blue',
+      aiRole: 'none',
+      position: { x: 0, y: 0, z: 0 },
+    });
+    actor.grounded = true;
+    actor.movePhase = 'scripted';
+    actor.moveKind = 'climb_up';
+    actor.moveTime = 1;
+    actor.moveT = 0.5;
+
+    const rig = buildCharacterRig(
+      defaultRegistry.getCharacter('clay_knight')!,
+      new ClayMaterialLibrary(),
+      true,
+    );
+    const scene = new THREE.Scene();
+    scene.add(rig.root);
+
+    // The same simulation state, drawn at two points inside the frame.
+    animateCharacterRig(rig, actor, 1 / 60, 0);
+    const atZero = rig.leftArm.rotation.x;
+    animateCharacterRig(rig, actor, 1 / 60, 1);
+    const atOne = rig.leftArm.rotation.x;
+
+    // If the progress were not interpolated, the arm would hold the same
+    // angle for the whole frame and then jump.
+    expect(atOne).not.toBeCloseTo(atZero, 4);
+  });
+});
