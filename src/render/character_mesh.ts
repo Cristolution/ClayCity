@@ -11,6 +11,7 @@ import {
   POSE_NAMES,
   selectPoseName,
   blendPoses,
+  createPose,
   type JointName,
   type Pose,
   type PoseContext,
@@ -648,9 +649,18 @@ export function buildCharacterRig(
   };
 }
 
-/** The joints a pose can drive, in the order the pose system lists them. */
+/**
+ * The joints a pose can drive, in the order the pose system lists them.
+ *
+ * The list is fixed for the life of a rig, so it is built once and kept:
+ * rebuilding it every frame allocated thirteen objects per actor per frame.
+ */
+const jointLists = new WeakMap<CharacterRig, { name: JointName; obj: THREE.Group }[]>();
+
 function jointList(rig: CharacterRig): { name: JointName; obj: THREE.Group }[] {
-  return [
+  const cached = jointLists.get(rig);
+  if (cached) return cached;
+  const list: { name: JointName; obj: THREE.Group }[] = [
     { name: 'spine', obj: rig.spine },
     { name: 'neck', obj: rig.neck },
     { name: 'shoulderL', obj: rig.leftArm },
@@ -664,6 +674,8 @@ function jointList(rig: CharacterRig): { name: JointName; obj: THREE.Group }[] {
     { name: 'kneeR', obj: rig.rightKnee },
     { name: 'ankleR', obj: rig.rightAnkle },
   ];
+  jointLists.set(rig, list);
+  return list;
 }
 
 const AIM_JOINTS: JointName[] = ['spine', 'neck', 'shoulderL', 'elbowL', 'shoulderR', 'elbowR'];
@@ -741,6 +753,8 @@ interface AimLayer {
   anchorX: number;
 }
 
+const aimPoseScratch: Pose = createPose();
+
 function buildAimLayer(actor: ActorState): AimLayer {
   const ads = actor.adsBlend ?? 0;
   const recoil = actor.fireCooldown > 0 ? Math.min(0.28, actor.fireCooldown * 1.4) : 0;
@@ -769,21 +783,27 @@ function buildAimLayer(actor: ActorState): AimLayer {
     (baseActualArmX + baseActualElbowX) +
     (actualArmX - baseActualArmX);
 
-  return {
-    pose: {
-      spine: [0.12, 0.35 - ads * 0.2, 0],
-      neck: [0, -0.3, 0],
-      // The support arm is the character's left, on the +X side, so it reaches
-      // across the body and under the barrel: a negative Z swings it inward.
-      shoulderR: [1.9 - actor.pitch * 0.45, 0, -1.1],
-      elbowR: [0, 0, 0],
-      // The gun arm brings the weapon in toward the body's centre line, so
-      // the support hand can reach as far as the handguard.
-      shoulderL: [armX, 0, 1.4],
-      elbowL: [elbowX, 0, 0],
-    },
-    anchorX,
+  // The pose is written into a reusable buffer: a fresh object, and a fresh
+  // array per joint, every frame for every actor.
+  const pose = aimPoseScratch;
+  const set = (joint: JointName, x: number, y: number, z: number) => {
+    const a = pose[joint] as [number, number, number];
+    a[0] = x;
+    a[1] = y;
+    a[2] = z;
   };
+  set('spine', 0.12, 0.35 - ads * 0.2, 0);
+  set('neck', 0, -0.3, 0);
+  // The support arm is the character's left, on the +X side, so it reaches
+  // across the body and under the barrel: a negative Z swings it inward.
+  set('shoulderR', 1.9 - actor.pitch * 0.45, 0, -1.1);
+  set('elbowR', 0, 0, 0);
+  // The gun arm brings the weapon in toward the body's centre line, so the
+  // support hand can reach as far as the handguard.
+  set('shoulderL', armX, 0, 1.4);
+  set('elbowL', elbowX, 0, 0);
+
+  return { pose, anchorX };
 }
 
 function addAngle(pose: Pose, joint: JointName, x: number, y: number, z: number): void {

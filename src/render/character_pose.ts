@@ -467,29 +467,79 @@ export interface WeightedPose {
  * rather than doubling every angle. A joint a pose does not mention counts as
  * zero, which is what makes a partial pose (the aim layer) safe to blend.
  */
+/**
+ * The blending scratch.
+ *
+ * Every actor blends a pose every frame, and a fresh map, thirteen arrays
+ * and an object per joint added up to hundreds of short-lived objects per
+ * actor per frame. The buffers below are reused instead. They are safe to
+ * reuse because the blended pose is written to the joints and then discarded
+ * before the next frame, and because the two overlay buffers alternate so an
+ * overlay never writes over the pose it is reading.
+ */
+const accScratch = new Float64Array(JOINT_NAMES.length * 3);
+const presentScratch = new Uint8Array(JOINT_NAMES.length);
+const blendOut = createPose();
+const overlayOutA = createPose();
+const overlayOutB = createPose();
+
+/** A pose with every joint present and zeroed, ready to be written into. */
+export function createPose(): Pose {
+  const pose: Pose = {};
+  for (const joint of JOINT_NAMES) {
+    pose[joint] = [0, 0, 0];
+  }
+  return pose;
+}
+
+/** Writes a pose's angles into an existing pose, reusing its arrays. */
+export function copyPoseInto(out: Pose, src: Pose): Pose {
+  for (const joint of JOINT_NAMES) {
+    const target = out[joint] as [number, number, number] | undefined;
+    const source = src[joint];
+    if (target) {
+      target[0] = source ? source[0] : 0;
+      target[1] = source ? source[1] : 0;
+      target[2] = source ? source[2] : 0;
+    }
+  }
+  return out;
+}
+
 export function blendPoses(entries: readonly WeightedPose[]): Pose {
-  const acc = new Map<JointName, [number, number, number]>();
+  accScratch.fill(0);
+  presentScratch.fill(0);
   let total = 0;
   for (const entry of entries) {
     if (entry.weight <= 0) continue;
     total += entry.weight;
-    for (const joint of JOINT_NAMES) {
+    for (let i = 0; i < JOINT_NAMES.length; i++) {
+      const joint = JOINT_NAMES[i];
       const angle = entry.pose[joint];
       if (!angle) continue;
-      const acc3 = acc.get(joint) ?? [0, 0, 0];
-      acc3[0] += angle[0] * entry.weight;
-      acc3[1] += angle[1] * entry.weight;
-      acc3[2] += angle[2] * entry.weight;
-      acc.set(joint, acc3);
+      const base = i * 3;
+      accScratch[base] += angle[0] * entry.weight;
+      accScratch[base + 1] += angle[1] * entry.weight;
+      accScratch[base + 2] += angle[2] * entry.weight;
+      presentScratch[i] = 1;
     }
   }
   const inv = total > 1e-6 ? 1 / total : 0;
-  const out: Pose = {};
-  for (const joint of JOINT_NAMES) {
-    const a = acc.get(joint);
-    out[joint] = a ? [a[0] * inv, a[1] * inv, a[2] * inv] : [0, 0, 0];
+  for (let i = 0; i < JOINT_NAMES.length; i++) {
+    const joint = JOINT_NAMES[i];
+    const out = blendOut[joint] as [number, number, number];
+    const base = i * 3;
+    if (presentScratch[i]) {
+      out[0] = accScratch[base] * inv;
+      out[1] = accScratch[base + 1] * inv;
+      out[2] = accScratch[base + 2] * inv;
+    } else {
+      out[0] = 0;
+      out[1] = 0;
+      out[2] = 0;
+    }
   }
-  return out;
+  return blendOut;
 }
 
 /**
@@ -506,13 +556,22 @@ export function overlayPose(
 ): Pose {
   const w = clamp(weight, 0, 1);
   if (w <= 0) return base;
-  const out: Pose = {};
+  // The two buffers alternate, so an overlay never writes over the pose it is
+  // reading.
+  const out = base === overlayOutA ? overlayOutB : overlayOutA;
   for (const joint of JOINT_NAMES) {
+    const target = out[joint] as [number, number, number];
     const b = base[joint] ?? [0, 0, 0];
     const l = joints && !joints.includes(joint) ? undefined : layer[joint];
-    out[joint] = l
-      ? [lerp(b[0], l[0], w), lerp(b[1], l[1], w), lerp(b[2], l[2], w)]
-      : b;
+    if (l) {
+      target[0] = lerp(b[0], l[0], w);
+      target[1] = lerp(b[1], l[1], w);
+      target[2] = lerp(b[2], l[2], w);
+    } else {
+      target[0] = b[0];
+      target[1] = b[1];
+      target[2] = b[2];
+    }
   }
   return out;
 }
