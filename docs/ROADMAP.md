@@ -350,7 +350,53 @@ thirteen meshes to five.
 
 ---
 
-## Phase 9 — Still to come
+## Phase 9 — The weapon, the climb and the frame
+
+### The weapon was held in the wrong hand, and pointed over the head
+
+The gun's origin is at the grip with the barrel running forward along the
+weapon's own +Z, and it hangs off the forearm. So raising the arm to aim swung
+the barrel up with it, and the weapon ended up pointing over the character's
+head. The anchor now turns the barrel against the arm's real world
+orientation, computed with a quaternion, because the arm swings sideways as
+well as forward and the angles along the chain do not simply add up.
+
+The weapon was also in the character's **left** hand, which put it on the far
+side of the body from the supporting arm: the handguard sat 0.7 m from the
+supporting shoulder when the arms are 0.73 m long, so the support hand could
+never reach it and the weapon was only ever held one-handed. It is now in the
+right hand, and the supporting arm is posed to come across the body and under
+the barrel.
+
+The support arm also only came up when aiming down the sights. A weapon that
+is merely carried is still held with both hands.
+
+### The climb's progress was not interpolated
+
+The reference interpolates a scripted move's progress across the frame:
+
+    t = move_t - dt + interpolation_fraction * dt
+
+Ours read the raw simulation value, so on a display running faster than the
+sixty hertz simulation the pose held the same angle for a whole frame and
+then jumped. The position was already interpolated; only the progress was not.
+
+### The frame
+
+- The simulation no longer runs five times a frame to catch up; it runs twice
+  and drops the surplus, so a slow machine slows down instead of collapsing.
+- The ray march is a DDA voxel traversal rather than eight-centimetre steps
+  with a string key per step.
+- The per-frame actor and prop scans go through a spatial hash instead of
+  being quadratic.
+- The pose system stopped allocating about a hundred objects per actor per
+  frame.
+- The minimap draws its tiles once into a world-sized layer and blits it,
+  and redraws about eleven times a second instead of twenty.
+
+---
+
+## Phase 10 — Still to come
 
 - **The gun hold.** The weapon is in the right hand and the pose reads, but
   the left arm does not yet support the barrel the way the reference does.
