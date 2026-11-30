@@ -1,6 +1,6 @@
 import { distXZ, normalize3, wrapAngle } from '../core/math.ts';
-import type { ActorState, InputCommand, PropState, Vec3, VehicleState } from '../core/types.ts';
-import type { WorldState } from '../core/world.ts';
+import type { ActorState, InputCommand, PropState, TeamId, Vec3, VehicleState } from '../core/types.ts';
+import { HASH_ACTOR, HASH_PROP, HASH_VEHICLE, type WorldState } from '../core/world.ts';
 import { stepActorCombat } from './combat.ts';
 import { stepCharacterController } from './controller.ts';
 import { triggerActorMove } from './moves.ts';
@@ -31,6 +31,124 @@ const EMPTY_CMD: InputCommand = {
   commandClick: false,
 };
 
+/**
+ * How far away an enemy can be and still be found through the spatial hash.
+ *
+ * A shooter fight keeps the enemies within a few metres of each other, so
+ * this covers almost every search. Anything further off falls back to
+ * walking every actor, which is what the search used to do anyway.
+ */
+const NEAR_ENEMY_RADIUS = 8;
+
+/**
+ * The closest enemy within `radius`, or nothing.
+ *
+ * The hash answers with everything near the actor, so only a handful of
+ * actors are tested rather than the whole world.
+ */
+function findClosestEnemyNear(
+  world: WorldState,
+  x: number,
+  z: number,
+  team: TeamId,
+  radius: number,
+  playerOnly: boolean,
+): ActorState | undefined {
+  const hash = world.hash;
+  const n = hash.query(x, z, radius);
+  const radiusSq = radius * radius;
+  let best: ActorState | undefined;
+  let bestDistSq = Infinity;
+  let bestIndex = -1;
+  for (let i = 0; i < n; i++) {
+    if (hash.resultKind[i] !== HASH_ACTOR) continue;
+    const index = hash.resultIndex[i];
+    const other = world.actors[index];
+    if (!other.alive || other.team === team) continue;
+    if (playerOnly && !other.isPlayer) continue;
+    // The squared distance is compared rather than the distance itself:
+    // every actor in the neighbourhood is measured, and the square root is
+    // the expensive part.
+    const dx = other.position.x - x;
+    const dz = other.position.z - z;
+    const dSq = dx * dx + dz * dz;
+    // The scan this replaces kept the first actor with the smallest
+    // distance, so the lowest index wins a tie.
+    if (dSq < bestDistSq || (dSq === bestDistSq && index < bestIndex)) {
+      bestDistSq = dSq;
+      best = other;
+      bestIndex = index;
+    }
+  }
+  if (!best || bestDistSq >= radiusSq) return undefined;
+  return best;
+}
+
+/**
+ * The closest enemy, wherever it is.
+ *
+ * The hash finds the enemy while it is close by; a search that finds
+ * nothing within reach walks every actor instead, so the same enemy is
+ * picked either way.
+ */
+function findClosestEnemy(
+  world: WorldState,
+  x: number,
+  z: number,
+  team: TeamId,
+  playerOnly: boolean,
+): ActorState | undefined {
+  const near = findClosestEnemyNear(world, x, z, team, NEAR_ENEMY_RADIUS, playerOnly);
+  if (near) return near;
+
+  let best: ActorState | undefined;
+  let bestDistSq = Infinity;
+  for (const other of world.actors) {
+    if (!other.alive || other.team === team) continue;
+    if (playerOnly && !other.isPlayer) continue;
+    const dx = other.position.x - x;
+    const dz = other.position.z - z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = other;
+    }
+  }
+  return best;
+}
+
+/** The closest building within `radius`, or nothing. */
+function findClosestPropNear(
+  world: WorldState,
+  x: number,
+  z: number,
+  team: TeamId,
+  radius: number,
+): PropState | undefined {
+  const hash = world.hash;
+  const n = hash.query(x, z, radius);
+  const radiusSq = radius * radius;
+  let best: PropState | undefined;
+  let bestDistSq = Infinity;
+  let bestIndex = -1;
+  for (let i = 0; i < n; i++) {
+    if (hash.resultKind[i] !== HASH_PROP) continue;
+    const index = hash.resultIndex[i];
+    const p = world.props[index];
+    if (!p.active || !p.maxHealth || !p.team || p.team === team) continue;
+    const dx = p.position.x - x;
+    const dz = p.position.z - z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq || (dSq === bestDistSq && index < bestIndex)) {
+      bestDistSq = dSq;
+      best = p;
+      bestIndex = index;
+    }
+  }
+  if (!best || bestDistSq >= radiusSq) return undefined;
+  return best;
+}
+
 export function stepAIActor(
   world: WorldState,
   nav: NavGrid,
@@ -38,6 +156,9 @@ export function stepAIActor(
   dt: number,
 ): void {
   if (!actor.alive || actor.isPlayer || actor.aiRole === 'none') return;
+
+  // Bring the spatial hash up to date before anything looks through it.
+  world.hash.refresh(world, actor);
 
   actor.aiStateTimer -= dt;
   if (actor.aiSpawnGrace && actor.aiSpawnGrace > 0) {
@@ -80,37 +201,25 @@ export function stepAIActor(
     actor.aiRole === 'defender' ||
     actor.aiRole === 'gladiator'
   ) {
-    let bestDist = Infinity;
-    for (const other of world.actors) {
-      if (!other.alive || other.team === actor.team) continue;
-      if (actor.aiRole === 'police_chaser' && !other.isPlayer) continue;
-      const d = distXZ(actor.position, other.position);
-      if (d < bestDist) {
-        bestDist = d;
-        enemyTarget = other;
-      }
-    }
+    enemyTarget = findClosestEnemy(
+      world,
+      actor.position.x,
+      actor.position.z,
+      actor.team,
+      actor.aiRole === 'police_chaser',
+    );
     if (enemyTarget) targetPos = enemyTarget.position;
   } else if (actor.aiRole === 'rts_soldier') {
-    let bestDist = 16;
-    for (const other of world.actors) {
-      if (!other.alive || other.team === actor.team) continue;
-      const d = distXZ(actor.position, other.position);
-      if (d < bestDist) {
-        bestDist = d;
-        enemyTarget = other;
-      }
-    }
+    enemyTarget = findClosestEnemyNear(
+      world,
+      actor.position.x,
+      actor.position.z,
+      actor.team,
+      16,
+      false,
+    );
     if (!enemyTarget) {
-      let bestB = 16;
-      for (const p of world.props) {
-        if (!p.active || !p.maxHealth || !p.team || p.team === actor.team) continue;
-        const d = distXZ(actor.position, p.position);
-        if (d < bestB) {
-          bestB = d;
-          buildingTarget = p;
-        }
-      }
+      buildingTarget = findClosestPropNear(world, actor.position.x, actor.position.z, actor.team, 16);
     }
     if (actor.aiTargetPos && distXZ(actor.position, actor.aiTargetPos) < 1.65) {
       actor.aiTargetPos = undefined;
@@ -172,7 +281,16 @@ export function stepAIActor(
   let sepX = 0;
   let sepZ = 0;
   if (actor.aiRole !== 'td_creep') {
-    for (const other of world.actors) {
+    const hash = world.hash;
+    // The neighbours within a body length, and the vehicles within twice
+    // that. The hash knows who is nearby, so only those are tested.
+    let n = hash.query(actor.position.x, actor.position.z, 1.25);
+    // The pushes are summed, so they have to be added up in the same order
+    // the old scan went through the actor list.
+    hash.sortResults();
+    for (let i = 0; i < n; i++) {
+      if (hash.resultKind[i] !== HASH_ACTOR) continue;
+      const other = world.actors[hash.resultIndex[i]];
       if (other.id === actor.id || !other.alive) continue;
       const dx = actor.position.x - other.position.x;
       const dz = actor.position.z - other.position.z;
@@ -183,7 +301,11 @@ export function stepAIActor(
         sepZ += (dz / d) * weight;
       }
     }
-    for (const veh of world.vehicles) {
+    n = hash.query(actor.position.x, actor.position.z, 2.2);
+    hash.sortResults();
+    for (let i = 0; i < n; i++) {
+      if (hash.resultKind[i] !== HASH_VEHICLE) continue;
+      const veh = world.vehicles[hash.resultIndex[i]];
       if (veh.health <= 0) continue;
       const dx = actor.position.x - veh.position.x;
       const dz = actor.position.z - veh.position.z;
@@ -347,6 +469,7 @@ export function stepAIVehicle(
   nav?: NavGrid,
 ): void {
   if (vehicle.health <= 0 || vehicle.driverActorId) return;
+  world.hash.refresh(world, undefined, vehicle);
   if (vehicle.aiFireGrace && vehicle.aiFireGrace > 0) {
     vehicle.aiFireGrace = Math.max(0, vehicle.aiFireGrace - dt);
   }
@@ -448,34 +571,67 @@ export function stepAIVehicle(
     // Seek nearest hostile vehicle, infantry, or RTS building
     let targetPos: Vec3 | null = null;
     let bestD = 20;
-    for (const v of world.vehicles) {
+    let bestSq = 20 * 20;
+    const hash = world.hash;
+    const vx = vehicle.position.x;
+    const vz = vehicle.position.z;
+    // The vehicles, then the infantry, then the buildings. The hash knows
+    // what is nearby, so only those are measured.
+    let n = hash.query(vx, vz, 20);
+    let bestIndex = -1;
+    for (let i = 0; i < n; i++) {
+      if (hash.resultKind[i] !== HASH_VEHICLE) continue;
+      const index = hash.resultIndex[i];
+      const v = world.vehicles[index];
       if (v.health <= 0 || v.team === vehicle.team) continue;
-      const d = distXZ(vehicle.position, v.position);
-      if (d < bestD) {
-        bestD = d;
+      const dx = v.position.x - vx;
+      const dz = v.position.z - vz;
+      const dSq = dx * dx + dz * dz;
+      // The scan this replaces kept the first vehicle with the smallest
+      // distance, so the lowest index wins a tie.
+      if (dSq < bestSq || (dSq === bestSq && index < bestIndex)) {
+        bestSq = dSq;
+        bestIndex = index;
         targetPos = v.position;
       }
     }
     if (!targetPos) {
-      for (const a of world.actors) {
+      n = hash.query(vx, vz, 20);
+      bestIndex = -1;
+      for (let i = 0; i < n; i++) {
+        if (hash.resultKind[i] !== HASH_ACTOR) continue;
+        const index = hash.resultIndex[i];
+        const a = world.actors[index];
         if (!a.alive || a.team === vehicle.team) continue;
-        const d = distXZ(vehicle.position, a.position);
-        if (d < bestD) {
-          bestD = d;
+        const dx = a.position.x - vx;
+        const dz = a.position.z - vz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestSq || (dSq === bestSq && index < bestIndex)) {
+          bestSq = dSq;
+          bestIndex = index;
           targetPos = a.position;
         }
       }
     }
     if (!targetPos) {
-      for (const b of world.props) {
+      n = hash.query(vx, vz, 20);
+      bestIndex = -1;
+      for (let i = 0; i < n; i++) {
+        if (hash.resultKind[i] !== HASH_PROP) continue;
+        const index = hash.resultIndex[i];
+        const b = world.props[index];
         if (!b.active || !b.maxHealth || !b.team || b.team === vehicle.team) continue;
-        const d = distXZ(vehicle.position, b.position);
-        if (d < bestD) {
-          bestD = d;
+        const dx = b.position.x - vx;
+        const dz = b.position.z - vz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestSq || (dSq === bestSq && index < bestIndex)) {
+          bestSq = dSq;
+          bestIndex = index;
           targetPos = b.position;
         }
       }
     }
+    bestD = Math.sqrt(bestSq);
 
     if (vehicle.aiTargetPos && distXZ(vehicle.position, vehicle.aiTargetPos) < 2.6) {
       vehicle.aiTargetPos = undefined;

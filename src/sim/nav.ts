@@ -15,6 +15,11 @@ class MinHeap {
     return this.heap.length;
   }
 
+  /** Empties the heap without giving up its capacity. */
+  clear(): void {
+    this.heap.length = 0;
+  }
+
   push(node: number): void {
     this.heap.push(node);
     this.bubbleUp(this.heap.length - 1);
@@ -67,60 +72,182 @@ class MinHeap {
   }
 }
 
+/* ------------------------------------------------------------------- A* scratch */
+
+/**
+ * The arrays one A* search needs, kept between searches.
+ *
+ * A path search used to allocate two Float32Arrays, an Int32Array, a
+ * Uint8Array, a heap and an array of `{x, y}` objects every time it ran —
+ * about 27 KB of churn per call, and the AI repaths every actor every
+ * second or so. The arrays are reused instead, and a generation counter
+ * stands in for clearing them, so a search allocates only the waypoints it
+ * actually returns.
+ */
+class AStarScratch {
+  readonly gScore: Float32Array;
+  readonly fScore: Float32Array;
+  readonly cameFrom: Int32Array;
+  /** The search each node was last touched in. */
+  readonly stamp: Int32Array;
+  readonly closedStamp: Int32Array;
+  /** The path nodes, as parallel arrays rather than one object per node. */
+  readonly pathX: Int32Array;
+  readonly pathZ: Int32Array;
+  readonly heap: MinHeap;
+  private generation = 1;
+
+  constructor(total: number) {
+    this.gScore = new Float32Array(total);
+    this.fScore = new Float32Array(total);
+    this.cameFrom = new Int32Array(total);
+    this.stamp = new Int32Array(total);
+    this.closedStamp = new Int32Array(total);
+    this.pathX = new Int32Array(total);
+    this.pathZ = new Int32Array(total);
+    this.heap = new MinHeap(this.fScore);
+  }
+
+  /** Starts a new search; nodes not stamped with this id count as untouched. */
+  nextGeneration(): number {
+    this.generation += 1;
+    if (this.generation === 0x7fffffff) {
+      this.stamp.fill(0);
+      this.closedStamp.fill(0);
+      this.generation = 1;
+    }
+    return this.generation;
+  }
+}
+
+/* ------------------------------------------------------------------ direction table */
+
+/**
+ * The eight neighbours, flattened so the search does not walk an array of
+ * arrays.
+ */
+const DIR_X = new Int8Array([1, -1, 0, 0, 1, 1, -1, -1]);
+const DIR_Z = new Int8Array([0, 0, 1, -1, 1, -1, 1, -1]);
+const DIR_COST = new Float64Array([1, 1, 1, 1, 1.414, 1.414, 1.414, 1.414]);
+
+/**
+ * The measurements a nav grid is made of.
+ *
+ * The app builds a grid and then every mode builds another one for the same
+ * world, which is pure waste. The measurements are cached against the world
+ * they came from, so the second build for an unchanged world reuses them
+ * instead of walking every cell again.
+ */
+class NavGridData {
+  width = 0;
+  depth = 0;
+  heights = new Float32Array(0);
+  hasLadder = new Uint8Array(0);
+  blockedByProp = new Uint8Array(0);
+  /** The world version the measurements were taken from. */
+  version = -1;
+}
+
+const NAV_DATA = new WeakMap<WorldState, NavGridData>();
+
+function navDataFor(world: WorldState): NavGridData {
+  let data = NAV_DATA.get(world);
+  if (!data) {
+    data = new NavGridData();
+    NAV_DATA.set(world, data);
+  }
+  if (data.version !== world.navVersion) buildNavData(world, data);
+  return data;
+}
+
+/** Measures the world for navigation: walkable heights, ladders and buildings. */
+function buildNavData(world: WorldState, data: NavGridData): void {
+  data.version = world.navVersion;
+  data.width = world.grid.width;
+  data.depth = world.grid.depth;
+  const cells = data.width * data.depth;
+  if (data.heights.length !== cells) {
+    data.heights = new Float32Array(cells);
+    data.hasLadder = new Uint8Array(cells);
+    data.blockedByProp = new Uint8Array(cells);
+  } else {
+    data.blockedByProp.fill(0);
+  }
+
+  for (let z = 0; z < data.depth; z++) {
+    for (let x = 0; x < data.width; x++) {
+      const idx = z * data.width + x;
+      data.heights[idx] = findSafeGroundY(world, x + 0.5, z + 0.5);
+      let ladder = 0;
+      for (let y = 0; y <= world.grid.maxHeight + 3; y++) {
+        const t = world.grid.tiles.get(tileKey(x, y, z));
+        if (t && world.registry.getTile(t.tileId)?.climbable) {
+          ladder = 1;
+          break;
+        }
+      }
+      data.hasLadder[idx] = ladder;
+    }
+  }
+
+  // Mark solid RTS buildings & towers as non-traversable cells
+  for (const prop of world.props) {
+    if (!prop.active) continue;
+    const rad = getPropFootprintRadius(prop.kind);
+    if (rad <= 0) continue;
+    const padRad = Math.max(0.45, rad - 0.35);
+    const minX = Math.max(0, Math.floor(prop.position.x - padRad));
+    const maxX = Math.min(data.width - 1, Math.floor(prop.position.x + padRad));
+    const minZ = Math.max(0, Math.floor(prop.position.z - padRad));
+    const maxZ = Math.min(data.depth - 1, Math.floor(prop.position.z + padRad));
+    for (let gz = minZ; gz <= maxZ; gz++) {
+      for (let gx = minX; gx <= maxX; gx++) {
+        const cx = gx + 0.5;
+        const cz = gz + 0.5;
+        if (Math.hypot(cx - prop.position.x, cz - prop.position.z) <= rad + 0.1) {
+          data.blockedByProp[gz * data.width + gx] = 1;
+        }
+      }
+    }
+  }
+}
+
 export class NavGrid {
-  readonly width: number;
-  readonly depth: number;
-  readonly heights: Float32Array;
-  readonly hasLadder: Uint8Array;
-  readonly blockedByProp: Uint8Array;
+  private readonly data: NavGridData;
+  private scratch: AStarScratch | null = null;
 
   constructor(world: WorldState) {
-    this.width = world.grid.width;
-    this.depth = world.grid.depth;
-    this.heights = new Float32Array(this.width * this.depth);
-    this.hasLadder = new Uint8Array(this.width * this.depth);
-    this.blockedByProp = new Uint8Array(this.width * this.depth);
-    this.rebuild(world);
+    this.data = navDataFor(world);
+  }
+
+  get width(): number {
+    return this.data.width;
+  }
+
+  get depth(): number {
+    return this.data.depth;
+  }
+
+  get heights(): Float32Array {
+    return this.data.heights;
+  }
+
+  get hasLadder(): Uint8Array {
+    return this.data.hasLadder;
+  }
+
+  get blockedByProp(): Uint8Array {
+    return this.data.blockedByProp;
+  }
+
+  /** The reusable search buffers for this grid. */
+  astarScratch(): AStarScratch {
+    if (!this.scratch) this.scratch = new AStarScratch(this.width * this.depth);
+    return this.scratch;
   }
 
   rebuild(world: WorldState): void {
-    this.blockedByProp.fill(0);
-    for (let z = 0; z < this.depth; z++) {
-      for (let x = 0; x < this.width; x++) {
-        const idx = z * this.width + x;
-        this.heights[idx] = findSafeGroundY(world, x + 0.5, z + 0.5);
-        let ladder = 0;
-        for (let y = 0; y <= world.grid.maxHeight + 3; y++) {
-          const t = world.grid.tiles.get(tileKey(x, y, z));
-          if (t && world.registry.getTile(t.tileId)?.climbable) {
-            ladder = 1;
-            break;
-          }
-        }
-        this.hasLadder[idx] = ladder;
-      }
-    }
-
-    // Mark solid RTS buildings & towers as non-traversable cells
-    for (const prop of world.props) {
-      if (!prop.active) continue;
-      const rad = getPropFootprintRadius(prop.kind);
-      if (rad <= 0) continue;
-      const padRad = Math.max(0.45, rad - 0.35);
-      const minX = Math.max(0, Math.floor(prop.position.x - padRad));
-      const maxX = Math.min(this.width - 1, Math.floor(prop.position.x + padRad));
-      const minZ = Math.max(0, Math.floor(prop.position.z - padRad));
-      const maxZ = Math.min(this.depth - 1, Math.floor(prop.position.z + padRad));
-      for (let gz = minZ; gz <= maxZ; gz++) {
-        for (let gx = minX; gx <= maxX; gx++) {
-          const cx = gx + 0.5;
-          const cz = gz + 0.5;
-          if (Math.hypot(cx - prop.position.x, cz - prop.position.z) <= rad + 0.1) {
-            this.blockedByProp[gz * this.width + gx] = 1;
-          }
-        }
-      }
-    }
+    buildNavData(world, this.data);
   }
 
   isCellOpen(gx: number, gz: number): boolean {
@@ -234,39 +361,32 @@ export function findPathAStar(
 
   if (sx === gx && sz === gz) return [{ x: gx + 0.5, y: gz + 0.5 }];
 
-  const total = nav.width * nav.depth;
-  const gScore = new Float32Array(total).fill(Infinity);
-  const fScore = new Float32Array(total).fill(Infinity);
-  const cameFrom = new Int32Array(total).fill(-1);
-  const closed = new Uint8Array(total);
-  const openHeap = new MinHeap(fScore);
+  const scratch = nav.astarScratch();
+  const gScore = scratch.gScore;
+  const fScore = scratch.fScore;
+  const cameFrom = scratch.cameFrom;
+  const stamp = scratch.stamp;
+  const closedStamp = scratch.closedStamp;
+  const openHeap = scratch.heap;
+  const gen = scratch.nextGeneration();
+  openHeap.clear();
 
   const startIdx = sz * nav.width + sx;
   const goalIdx = gz * nav.width + gx;
+  stamp[startIdx] = gen;
   gScore[startIdx] = 0;
   fScore[startIdx] = Math.hypot(gx - sx, gz - sz);
   openHeap.push(startIdx);
 
-  const dirs = [
-    [1, 0, 1],
-    [-1, 0, 1],
-    [0, 1, 1],
-    [0, -1, 1],
-    [1, 1, 1.414],
-    [1, -1, 1.414],
-    [-1, 1, 1.414],
-    [-1, -1, 1.414],
-  ];
-
   let bestClosestNode = startIdx;
   let bestClosestDist = Math.hypot(gx - sx, gz - sz);
   let iterations = 0;
-  const maxIter = Math.max(2500, total * 2);
+  const maxIter = Math.max(2500, nav.width * nav.depth * 2);
 
   while (openHeap.length > 0 && iterations++ < maxIter) {
     const curr = openHeap.pop();
-    if (closed[curr]) continue;
-    closed[curr] = 1;
+    if (closedStamp[curr] === gen) continue;
+    closedStamp[curr] = gen;
 
     if (curr === goalIdx) {
       bestClosestNode = curr;
@@ -281,12 +401,14 @@ export function findPathAStar(
       bestClosestNode = curr;
     }
 
-    for (const [dx, dz, stepCost] of dirs) {
+    for (let d = 0; d < 8; d++) {
+      const dx = DIR_X[d];
+      const dz = DIR_Z[d];
       const nx = cx + dx;
       const nz = cz + dz;
       if (nx < 0 || nx >= nav.width || nz < 0 || nz >= nav.depth) continue;
       const nIdx = nz * nav.width + nx;
-      if (closed[nIdx]) continue;
+      if (closedStamp[nIdx] === gen) continue;
 
       if (!nav.canTraverse(cx, cz, nx, nz, allowClimb)) continue;
       // Prevent diagonal corner clipping through buildings/walls
@@ -301,9 +423,10 @@ export function findPathAStar(
 
       // Gentle penalty if tight against wall/building for wide vehicles
       const clearancePenalty = wideVehicle && !nav.hasWideClearance(nx, nz) ? 2.5 : 0;
-      const tentative = gScore[curr] + stepCost + clearancePenalty;
-      if (tentative < gScore[nIdx]) {
+      const tentative = gScore[curr] + DIR_COST[d] + clearancePenalty;
+      if (stamp[nIdx] !== gen || tentative < gScore[nIdx]) {
         cameFrom[nIdx] = curr;
+        stamp[nIdx] = gen;
         gScore[nIdx] = tentative;
         fScore[nIdx] = tentative + Math.hypot(gx - nx, gz - nz);
         openHeap.push(nIdx);
@@ -315,33 +438,47 @@ export function findPathAStar(
     return [{ x: gx + 0.5, y: gz + 0.5 }];
   }
 
-  const rawPath: Vec2[] = [];
+  // Walk the path back from the goal, then read it forwards.
+  let count = 0;
   let p = bestClosestNode;
   while (p !== -1 && p !== startIdx) {
-    const px = p % nav.width;
-    const pz = Math.floor(p / nav.width);
-    rawPath.push({ x: px + 0.5, y: pz + 0.5 });
+    scratch.pathX[count] = p % nav.width;
+    scratch.pathZ[count] = Math.floor(p / nav.width);
+    count++;
     p = cameFrom[p];
   }
-  rawPath.reverse();
-  if (rawPath.length <= 2) return rawPath;
+
+  const pathX = scratch.pathX;
+  const pathZ = scratch.pathZ;
+  // `count` runs from the goal back to the start, so the forward index of a
+  // node is `count - 1 - i`.
+  const forward = (i: number): number => count - 1 - i;
+
+  if (count <= 2) {
+    const out: Vec2[] = [];
+    for (let i = count - 1; i >= 0; i--) {
+      out.push({ x: pathX[i] + 0.5, y: pathZ[i] + 0.5 });
+    }
+    return out;
+  }
 
   // String-pull smoothing so troops walk clean diagonals without jagged stairs
   const smoothed: Vec2[] = [];
   let anchorX = sx + 0.5;
   let anchorZ = sz + 0.5;
   let idx = 0;
-  while (idx < rawPath.length) {
+  while (idx < count) {
     let farthest = idx;
-    const maxLook = Math.min(rawPath.length - 1, idx + 8);
+    const maxLook = Math.min(count - 1, idx + 8);
     for (let j = maxLook; j > idx; j--) {
+      const node = forward(j);
       if (
         hasGridLineOfSight(
           nav,
           anchorX,
           anchorZ,
-          rawPath[j].x,
-          rawPath[j].y,
+          pathX[node] + 0.5,
+          pathZ[node] + 0.5,
           allowClimb,
           wideVehicle,
         )
@@ -350,9 +487,12 @@ export function findPathAStar(
         break;
       }
     }
-    smoothed.push(rawPath[farthest]);
-    anchorX = rawPath[farthest].x;
-    anchorZ = rawPath[farthest].y;
+    const node = forward(farthest);
+    const wx = pathX[node] + 0.5;
+    const wz = pathZ[node] + 0.5;
+    smoothed.push({ x: wx, y: wz });
+    anchorX = wx;
+    anchorZ = wz;
     idx = farthest + 1;
   }
 

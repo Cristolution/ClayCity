@@ -1,5 +1,16 @@
 // Fixed-timestep simulation loop helper + FPS meter
 
+/**
+ * How many simulation steps one frame is allowed to run.
+ *
+ * A frame that runs long used to run the whole simulation again and again
+ * to catch up — five times at 10 fps — which multiplied the AI, pathfinding
+ * and combat cost exactly when the machine could least afford it. Two steps
+ * is enough to keep the world moving at a low frame rate; any surplus time
+ * is dropped so the simulation slows down instead of collapsing.
+ */
+const MAX_SUBSTEPS = 2;
+
 export class FixedLoop {
   readonly fixedDt = 1 / 60;
   private accumulator = 0;
@@ -19,10 +30,17 @@ export class FixedLoop {
     }
 
     let substeps = 0;
-    while (this.accumulator >= this.fixedDt && substeps < 5) {
+    while (this.accumulator >= this.fixedDt && substeps < MAX_SUBSTEPS) {
       onTick(this.fixedDt);
       this.accumulator -= this.fixedDt;
       substeps++;
+    }
+
+    // Surplus time is dropped rather than carried forward. Carrying it would
+    // make the next frame run longer still, which is how a slow machine
+    // ends up running the simulation three times per frame.
+    if (substeps >= MAX_SUBSTEPS && this.accumulator >= this.fixedDt) {
+      this.accumulator %= this.fixedDt;
     }
   }
 

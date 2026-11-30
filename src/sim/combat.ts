@@ -1,7 +1,7 @@
 import { clamp, dist3, normalize3 } from '../core/math.ts';
 import { tileKey } from '../core/serialization.ts';
 import type { ActorState, GearDefinition, InputCommand, TeamId, Vec3 } from '../core/types.ts';
-import type { WorldState } from '../core/world.ts';
+import { HASH_ACTOR, HASH_VEHICLE, type WorldState } from '../core/world.ts';
 import { triggerActorMove } from './moves.ts';
 import { raycastTiles } from './physics.ts';
 
@@ -15,8 +15,22 @@ interface RayEntityHit {
 }
 
 /**
+ * The actor that fired a projectile.
+ *
+ * The projectile only stores its owner's id, so every hit had to go looking
+ * for the owner in the world's actor list. The owner is resolved once, when
+ * the projectile is created, and kept here.
+ */
+const PROJECTILE_OWNERS = new WeakMap<WorldState['projectiles'][number], ActorState>();
+
+/**
  * Computes closest point on a vertical line segment (x, [yMin..yMax], z) to a ray (origin, dir).
- * Returns projection distance along the ray, closest point on ray, and radial distance to the capsule axis.
+ * Returns projection distance along the ray, closest point on ray, and the squared radial distance
+ * to the capsule axis.
+ *
+ * The radial distance is squared because the only thing the caller does with
+ * it is compare it against a radius, and `Math.hypot` is expensive enough to
+ * show up when every actor in the world is tested.
  */
 function rayVerticalSegmentDist(
   origin: Vec3,
@@ -26,14 +40,14 @@ function rayVerticalSegmentDist(
   segYMax: number,
   segZ: number,
   maxDist: number,
-): { rayT: number; hitY: number; radialDist: number; point: Vec3 } | null {
+): { rayT: number; hitY: number; radialDistSq: number; point: Vec3 } | null {
   // Find best ray t using horizontal projection onto XZ, then clamp height to [segYMin, segYMax]
-  const dx = segX - origin.x;
-  const dz = segZ - origin.z;
+  const toX = segX - origin.x;
+  const toZ = segZ - origin.z;
   const xzLenSq = dir.x * dir.x + dir.z * dir.z;
   let tApprox: number;
   if (xzLenSq > 1e-5) {
-    tApprox = (dx * dir.x + dz * dir.z) / xzLenSq;
+    tApprox = (toX * dir.x + toZ * dir.z) / xzLenSq;
   } else {
     tApprox = (segYMin + segYMax) * 0.5 - origin.y;
   }
@@ -45,9 +59,11 @@ function rayVerticalSegmentDist(
     z: origin.z + dir.z * tApprox,
   };
   const clampedY = clamp(rayPt.y, segYMin, segYMax);
-  const segPt: Vec3 = { x: segX, y: clampedY, z: segZ };
-  const radialDist = dist3(rayPt, segPt);
-  return { rayT: tApprox, hitY: clampedY, radialDist, point: rayPt };
+  const dx = rayPt.x - segX;
+  const dy = rayPt.y - clampedY;
+  const dz = rayPt.z - segZ;
+  const radialDistSq = dx * dx + dy * dy + dz * dz;
+  return { rayT: tApprox, hitY: clampedY, radialDistSq, point: rayPt };
 }
 
 function raycastEnemyEntities(
@@ -61,7 +77,19 @@ function raycastEnemyEntities(
   let bestDist = maxDist;
   let bestHit: RayEntityHit | null = null;
 
-  for (const target of world.actors) {
+  // The actors the ray could reach. The hash answers with everything near
+  // the ray's path, which is a handful of actors rather than the whole
+  // world.
+  const hash = world.hash;
+  const n = hash.queryRay(origin.x, origin.z, dir.x, dir.z, maxDist, actorRadius);
+  // The index of the actor that won the ray, so a tie goes to the same one
+  // the old scan would have picked.
+  let bestIndex = -1;
+
+  for (let i = 0; i < n; i++) {
+    if (hash.resultKind[i] !== HASH_ACTOR) continue;
+    const index = hash.resultIndex[i];
+    const target = world.actors[index];
     if (!target.alive || target.id === shooter.id) continue;
     if (target.team !== 'neutral' && target.team === shooter.team) continue;
 
@@ -75,17 +103,22 @@ function raycastEnemyEntities(
       target.position.z,
       bestDist,
     );
-    if (hit && hit.radialDist <= actorRadius) {
-      bestDist = hit.rayT;
-      const headThreshold = target.crouching ? target.position.y + 0.92 : target.position.y + 1.38;
-      bestHit = {
-        dist: hit.rayT,
-        point: hit.point,
-        actor: target,
-        isHeadshot: hit.hitY >= headThreshold,
-        vehicle: null,
-        prop: null,
-      };
+    if (hit && hit.radialDistSq <= actorRadius * actorRadius) {
+      // A hit at the same distance replaces the one already found, which is
+      // what the old scan did when it kept going over the actor list.
+      if (hit.rayT < bestDist || (hit.rayT === bestDist && index > bestIndex)) {
+        bestDist = hit.rayT;
+        bestIndex = index;
+        const headThreshold = target.crouching ? target.position.y + 0.92 : target.position.y + 1.38;
+        bestHit = {
+          dist: hit.rayT,
+          point: hit.point,
+          actor: target,
+          isHeadshot: hit.hitY >= headThreshold,
+          vehicle: null,
+          prop: null,
+        };
+      }
     }
   }
 
@@ -147,6 +180,9 @@ export function stepActorCombat(
   dt: number,
 ): void {
   if (!actor.alive || actor.vehicleId) return;
+
+  // Bring the spatial hash up to date before anything looks through it.
+  world.hash.refresh(world);
 
   if (actor.isPlayer) {
     if (world.hud.hitmarkerTimer && world.hud.hitmarkerTimer > 0) {
@@ -322,7 +358,7 @@ export function stepActorCombat(
   }
 
   if (gear.behaviour === 'thrown_bomb') {
-    world.projectiles.push({
+    const bomb: WorldState['projectiles'][number] = {
       id: world.genId('proj'),
       ownerId: actor.id,
       team: actor.team,
@@ -337,7 +373,9 @@ export function stepActorCombat(
       bouncesLeft: 1,
       splashRadius: gear.splashRadius ?? 4.2,
       isBomb: true,
-    });
+    };
+    world.projectiles.push(bomb);
+    PROJECTILE_OWNERS.set(bomb, actor);
     world.events.emit('combat:fire', {
       actorId: actor.id,
       gearId: gear.id,
@@ -417,7 +455,7 @@ export function stepActorCombat(
           ? Math.max(4, Math.round(gear.damage * 0.52))
           : baseDmg;
       const wasAlive = entHit.actor.alive;
-      applyDamage(world, entHit.actor, dmg, actor.id, actor.team);
+      applyDamage(world, entHit.actor, dmg, actor.id, actor.team, actor);
       if (wasAlive && !entHit.actor.alive) anyKill = true;
     } else if (entHit?.vehicle) {
       anyHitVehicleOrProp = true;
@@ -484,7 +522,11 @@ function performMeleeStrike(world: WorldState, actor: ActorState, gear: GearDefi
   const fwdZ = Math.cos(actor.yaw);
   let hitAny = false;
   let killedAny = false;
-  for (const target of world.actors) {
+  const hash = world.hash;
+  const n = hash.query(actor.position.x, actor.position.z, gear.range);
+  for (let i = 0; i < n; i++) {
+    if (hash.resultKind[i] !== HASH_ACTOR) continue;
+    const target = world.actors[hash.resultIndex[i]];
     if (!target.alive || target.id === actor.id) continue;
     if (target.team !== 'neutral' && target.team === actor.team) continue;
     const dx = target.position.x - actor.position.x;
@@ -495,7 +537,7 @@ function performMeleeStrike(world: WorldState, actor: ActorState, gear: GearDefi
       if (dot > 0.15) {
         const dmg = !actor.isPlayer && target.isPlayer ? Math.round(gear.damage * 0.45) : gear.damage;
         const wasAlive = target.alive;
-        applyDamage(world, target, dmg, actor.id, actor.team);
+        applyDamage(world, target, dmg, actor.id, actor.team, actor);
         if (wasAlive && !target.alive) killedAny = true;
         hitAny = true;
         target.velocity.x += fwdX * 4.5;
@@ -516,6 +558,8 @@ export function applyDamage(
   amount: number,
   attackerId: string,
   attackerTeam: TeamId,
+  /** The attacker, when the caller already has it in hand. */
+  knownAttacker?: ActorState,
 ): void {
   if (!target.alive) return;
   if (target.activeMoveId === 'roll' || target.activeMoveId === 'back_flip') {
@@ -524,7 +568,7 @@ export function applyDamage(
   }
 
   target.health = Math.max(0, target.health - amount);
-  const attacker = world.actors.find((a) => a.id === attackerId);
+  const attacker = knownAttacker ?? world.actors.find((a) => a.id === attackerId);
   if (target.isPlayer && attacker) {
     world.hud.damageIndicatorTimer = 0.75;
     world.hud.damageDirAngle = Math.atan2(
@@ -555,6 +599,7 @@ export function applyDamage(
 }
 
 export function stepProjectiles(world: WorldState, dt: number): void {
+  world.hash.refresh(world);
   for (let i = world.projectiles.length - 1; i >= 0; i--) {
     const p = world.projectiles[i];
     p.ttl -= dt;
@@ -607,51 +652,68 @@ export function stepProjectiles(world: WorldState, dt: number): void {
     // Direct hit on actors or vehicles
     if (!p.isBomb) {
       let hit = false;
-      for (const a of world.actors) {
-        if (!a.alive || a.id === p.ownerId) continue;
-        if (a.team !== 'neutral' && a.team === p.team) continue;
-        if (
-          Math.hypot(a.position.x - p.position.x, a.position.z - p.position.z) < 0.75 &&
-          Math.abs(a.position.y + 0.9 - p.position.y) < 1.1
-        ) {
-          applyDamage(world, a, p.damage, p.ownerId, p.team);
-          hit = true;
-          break;
-        }
-      }
-      if (!hit) {
-        for (const v of world.vehicles) {
+      const hash = world.hash;
+      const owner = PROJECTILE_OWNERS.get(p);
+      // Everything the projectile could reach. The first actor, vehicle or
+      // prop in the world's order is the one it hits.
+      const n = hash.query(p.position.x, p.position.z, 2.2);
+      let actorIndex = -1;
+      let vehicleIndex = -1;
+      let propIndex = -1;
+      for (let i2 = 0; i2 < n; i2++) {
+        const kind = hash.resultKind[i2];
+        const index = hash.resultIndex[i2];
+        if (kind === HASH_ACTOR) {
+          const a = world.actors[index];
+          if (!a.alive || a.id === p.ownerId) continue;
+          if (a.team !== 'neutral' && a.team === p.team) continue;
+          if (
+            Math.hypot(a.position.x - p.position.x, a.position.z - p.position.z) < 0.75 &&
+            Math.abs(a.position.y + 0.9 - p.position.y) < 1.1
+          ) {
+            if (actorIndex < 0 || index < actorIndex) actorIndex = index;
+          }
+        } else if (kind === HASH_VEHICLE) {
+          const v = world.vehicles[index];
           if (v.health <= 0 || v.id === p.ownerId || (v.team !== 'neutral' && v.team === p.team)) continue;
           if (Math.hypot(v.position.x - p.position.x, v.position.z - p.position.z) < 1.65) {
-            v.health = Math.max(0, v.health - p.damage);
-            world.events.emit('vehicle:damaged', {
-              vehicleId: v.id,
-              ownerId: p.ownerId,
-              amount: p.damage,
-            });
-            if (v.health <= 0) {
-              world.events.emit('vehicle:destroyed', { vehicleId: v.id, attackerId: p.ownerId });
-            }
-            hit = true;
-            break;
+            if (vehicleIndex < 0 || index < vehicleIndex) vehicleIndex = index;
           }
-        }
-      }
-      if (!hit) {
-        for (const b of world.props) {
+        } else {
+          const b = world.props[index];
           if (!b.active || !b.maxHealth || !b.team || b.team === p.team) continue;
           const hitRad = b.kind === 'hq' || b.kind === 'war_factory' ? 2.2 : 1.7;
           if (Math.hypot(b.position.x - p.position.x, b.position.z - p.position.z) < hitRad) {
-            b.value = Math.max(0, b.value - p.damage);
-            if (b.value <= 0) {
-              b.active = false;
-              world.events.emit('combat:explosion', { position: { ...b.position }, radius: 4.0 });
-            }
-            hit = true;
-            break;
+            if (propIndex < 0 || index < propIndex) propIndex = index;
           }
         }
       }
+
+      if (actorIndex >= 0) {
+        applyDamage(world, world.actors[actorIndex], p.damage, p.ownerId, p.team, owner);
+        hit = true;
+      } else if (vehicleIndex >= 0) {
+        const v = world.vehicles[vehicleIndex];
+        v.health = Math.max(0, v.health - p.damage);
+        world.events.emit('vehicle:damaged', {
+          vehicleId: v.id,
+          ownerId: p.ownerId,
+          amount: p.damage,
+        });
+        if (v.health <= 0) {
+          world.events.emit('vehicle:destroyed', { vehicleId: v.id, attackerId: p.ownerId });
+        }
+        hit = true;
+      } else if (propIndex >= 0) {
+        const b = world.props[propIndex];
+        b.value = Math.max(0, b.value - p.damage);
+        if (b.value <= 0) {
+          b.active = false;
+          world.events.emit('combat:explosion', { position: { ...b.position }, radius: 4.0 });
+        }
+        hit = true;
+      }
+
       if (hit) {
         detonateProjectile(world, p, i);
         continue;
@@ -672,15 +734,21 @@ function detonateProjectile(
   if (p.splashRadius > 0) {
     let hitEnemy = false;
     let killedEnemy = false;
-    const owner = world.actors.find((a) => a.id === p.ownerId);
-    for (const a of world.actors) {
+    const owner = PROJECTILE_OWNERS.get(p) ?? world.actors.find((a) => a.id === p.ownerId);
+    const hash = world.hash;
+    const n = hash.query(p.position.x, p.position.z, p.splashRadius);
+    // The splash reaches the actors around it, in the world's order.
+    hash.sortResults();
+    for (let i = 0; i < n; i++) {
+      if (hash.resultKind[i] !== HASH_ACTOR) continue;
+      const a = world.actors[hash.resultIndex[i]];
       if (!a.alive) continue;
       if (a.team !== 'neutral' && a.team === p.team) continue;
       const d = dist3(a.position, p.position);
       if (d <= p.splashRadius) {
         const falloff = 1 - (d / p.splashRadius) * 0.55;
         const wasAlive = a.alive;
-        applyDamage(world, a, Math.round(p.damage * falloff), p.ownerId, p.team);
+        applyDamage(world, a, Math.round(p.damage * falloff), p.ownerId, p.team, owner);
         hitEnemy = true;
         if (wasAlive && !a.alive) killedEnemy = true;
       }

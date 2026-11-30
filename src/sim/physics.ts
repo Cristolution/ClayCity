@@ -1,7 +1,6 @@
 import { clamp } from '../core/math.ts';
-import { tileKey } from '../core/serialization.ts';
 import type { TileDefinition, TilePlacement, Vec3 } from '../core/types.ts';
-import type { WorldState } from '../core/world.ts';
+import { HASH_PROP, type WorldState } from '../core/world.ts';
 
 export interface TileRayHit {
   hit: boolean;
@@ -60,7 +59,7 @@ export function getSupportYAt(
 
   const topLimit = Math.min(world.grid.maxHeight + 5, Math.ceil(maxCheckY) + 1);
   for (let y = 0; y <= topLimit; y++) {
-    const t = world.grid.tiles.get(tileKey(gx, y, gz));
+    const t = world.getTileAt(gx, y, gz);
     if (!t) continue;
     const def = world.registry.getTile(t.tileId);
     if (!def) continue;
@@ -85,7 +84,7 @@ export function isLadderAt(world: WorldState, x: number, y: number, z: number): 
   const gy = Math.floor(y + 0.4);
   const gz = Math.floor(z);
   for (let dy = -1; dy <= 1; dy++) {
-    const t = world.grid.tiles.get(tileKey(gx, gy + dy, gz));
+    const t = world.getTileAt(gx, gy + dy, gz);
     if (t && world.registry.getTile(t.tileId)?.climbable) return true;
   }
   // Also check immediate adjacent cells within 0.45m
@@ -96,7 +95,7 @@ export function isLadderAt(world: WorldState, x: number, y: number, z: number): 
     [0, -0.45],
   ];
   for (const [ox, oz] of checks) {
-    const t = world.grid.tiles.get(tileKey(Math.floor(x + ox), gy, Math.floor(z + oz)));
+    const t = world.getTileAt(Math.floor(x + ox), gy, Math.floor(z + oz));
     if (t && world.registry.getTile(t.tileId)?.climbable) return true;
   }
   return false;
@@ -111,7 +110,7 @@ export function isCellBlocked(
   gy: number,
   gz: number,
 ): boolean {
-  const t = world.grid.tiles.get(tileKey(gx, gy, gz));
+  const t = world.getTileAt(gx, gy, gz);
   if (!t) return false;
   const def = world.registry.getTile(t.tileId);
   if (!def) return false;
@@ -170,7 +169,7 @@ export function findLadder(
     let seed = -1;
     let seedRot = 0;
     for (let dy = -1; dy <= 1; dy++) {
-      const t = world.grid.tiles.get(tileKey(cx, gy + dy, cz));
+      const t = world.getTileAt(cx, gy + dy, cz);
       if (t && world.registry.getTile(t.tileId)?.climbable) {
         seed = gy + dy;
         seedRot = t.rotY;
@@ -209,13 +208,13 @@ export function findLadder(
     // The climbable column extends as far as climbable tiles do.
     let top = seed;
     while (true) {
-      const t = world.grid.tiles.get(tileKey(cx, top + 1, cz));
+      const t = world.getTileAt(cx, top + 1, cz);
       if (!t || !world.registry.getTile(t.tileId)?.climbable) break;
       top += 1;
     }
     let bottom = seed;
     while (true) {
-      const t = world.grid.tiles.get(tileKey(cx, bottom - 1, cz));
+      const t = world.getTileAt(cx, bottom - 1, cz);
       if (!t || !world.registry.getTile(t.tileId)?.climbable) break;
       bottom -= 1;
     }
@@ -247,7 +246,7 @@ function isTileBlockingAtHeight(
   localX: number,
   localZ: number,
 ): { blocks: boolean; topY: number } {
-  const t = world.grid.tiles.get(tileKey(gx, gy, gz));
+  const t = world.getTileAt(gx, gy, gz);
   if (!t) return { blocks: false, topY: 0 };
   const def = world.registry.getTile(t.tileId);
   if (!def || def.collision === 'none' || def.collision === 'ladder') {
@@ -401,6 +400,9 @@ export function getPropFootprintRadius(kind: string): number {
   return 0;
 }
 
+/** The widest building footprint, so a search can cover them all at once. */
+const MAX_PROP_FOOTPRINT_RADIUS = 1.85;
+
 /**
  * Pushes actors & vehicles cleanly out of solid RTS buildings and defense towers
  * so units never walk inside building geometry and become trapped.
@@ -411,7 +413,16 @@ export function resolvePropCollisionsXZ(
   actorRadius: number,
 ): boolean {
   let pushed = false;
-  for (const prop of world.props) {
+  // The buildings nearby, found through the spatial hash instead of by
+  // walking every prop in the world.
+  const hash = world.hash;
+  hash.refresh(world);
+  const n = hash.query(pos.x, pos.z, MAX_PROP_FOOTPRINT_RADIUS + actorRadius);
+  // The pushes add up, so the props have to be visited in the world's order.
+  hash.sortResults();
+  for (let i = 0; i < n; i++) {
+    if (hash.resultKind[i] !== HASH_PROP) continue;
+    const prop = world.props[hash.resultIndex[i]];
     if (!prop.active) continue;
     const propRadius = getPropFootprintRadius(prop.kind);
     if (propRadius <= 0) continue;
@@ -446,7 +457,7 @@ export function findSafeGroundY(world: WorldState, x: number, z: number): number
   const fz = z - gz;
   let highest = 0;
   for (let y = 0; y <= world.grid.maxHeight + 5; y++) {
-    const t = world.grid.tiles.get(tileKey(gx, y, gz));
+    const t = world.getTileAt(gx, y, gz);
     if (!t) continue;
     const def = world.registry.getTile(t.tileId);
     if (!def) continue;
@@ -462,6 +473,15 @@ export function findSafeGroundY(world: WorldState, x: number, z: number): number
 
 /**
  * Raycasts against placed tiles and the y=0 ground plane for Creative/Editor & hitscan weapons.
+ *
+ * The ray is walked cell by cell with an Amanatides & Woo voxel traversal
+ * rather than sampled at a fixed 8 cm: a 65 m ray crosses about 65 cells
+ * instead of 812 samples, and every cell is visited exactly once.
+ *
+ * The march this replaces reported the *sample* it stopped on, so the sample
+ * grid is kept: a cell is only a hit if one of the old samples would have
+ * landed inside it, and the distance reported is that sample. A cell the ray
+ * only clips through a corner is still skipped, exactly as before.
  */
 export function raycastTiles(
   world: WorldState,
@@ -469,54 +489,114 @@ export function raycastTiles(
   dir: Vec3,
   maxDist = 120,
 ): TileRayHit {
-  const step = 0.08;
-  let prevGx = Math.floor(origin.x);
-  let prevGy = Math.floor(origin.y);
-  let prevGz = Math.floor(origin.z);
+  const dx = dir.x;
+  const dy = dir.y;
+  const dz = dir.z;
 
-  for (let d = 0.1; d <= maxDist; d += step) {
-    const px = origin.x + dir.x * d;
-    const py = origin.y + dir.y * d;
-    const pz = origin.z + dir.z * d;
+  let gx = Math.floor(origin.x);
+  let gy = Math.floor(origin.y);
+  let gz = Math.floor(origin.z);
 
-    if (py <= 0) {
-      const gx = Math.floor(px);
-      const gz = Math.floor(pz);
-      return {
-        hit: true,
-        dist: d,
-        point: { x: px, y: 0, z: pz },
-        placePos: { x: gx, y: 0, z: gz },
-        normal: { x: 0, y: 1, z: 0 },
-      };
+  const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+  const stepY = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+  const stepZ = dz > 0 ? 1 : dz < 0 ? -1 : 0;
+
+  const deltaX = stepX !== 0 ? 1 / Math.abs(dx) : Infinity;
+  const deltaY = stepY !== 0 ? 1 / Math.abs(dy) : Infinity;
+  const deltaZ = stepZ !== 0 ? 1 / Math.abs(dz) : Infinity;
+
+  // Distance along the ray at which the ray leaves the current cell in each axis.
+  let nextX = stepX !== 0 ? (stepX > 0 ? gx + 1 - origin.x : origin.x - gx) * deltaX : Infinity;
+  let nextY = stepY !== 0 ? (stepY > 0 ? gy + 1 - origin.y : origin.y - gy) * deltaY : Infinity;
+  let nextZ = stepZ !== 0 ? (stepZ > 0 ? gz + 1 - origin.z : origin.z - gz) * deltaZ : Infinity;
+
+  // The sample grid the march used: 10 cm out, then every 8 cm.
+  const SAMPLE_FIRST = 0.1;
+  const SAMPLE_STEP = 0.08;
+  const SAMPLE_INV = 12.5;
+
+  // The first sample at or after the ray reaches the ground plane.
+  const groundT = origin.y <= 0 ? 0 : dy < 0 ? -origin.y / dy : Infinity;
+  const groundN =
+    groundT === Infinity
+      ? Infinity
+      : Math.max(0, Math.ceil((groundT - SAMPLE_FIRST) * SAMPLE_INV));
+
+  // The cell the previous sample landed in, which gives the face normal.
+  let prevX = gx;
+  let prevY = gy;
+  let prevZ = gz;
+
+  let t = 0;
+
+  for (;;) {
+    const tExit = Math.min(nextX, nextY, nextZ);
+
+    // The first sample that falls inside this cell.
+    let n = Math.ceil((t - SAMPLE_FIRST) * SAMPLE_INV);
+    if (n < 0) n = 0;
+    let dSample = SAMPLE_FIRST + SAMPLE_STEP * n;
+    if (dSample < t) {
+      n += 1;
+      dSample = SAMPLE_FIRST + SAMPLE_STEP * n;
     }
 
-    const gx = Math.floor(px);
-    const gy = Math.floor(py);
-    const gz = Math.floor(pz);
-    const t = world.grid.tiles.get(tileKey(gx, gy, gz));
-    if (t) {
-      const nx = prevGx - gx;
-      const ny = prevGy - gy;
-      const nz = prevGz - gz;
-      const normal: Vec3 =
-        Math.abs(nx) + Math.abs(ny) + Math.abs(nz) === 1
-          ? { x: nx, y: ny, z: nz }
-          : { x: 0, y: 1, z: 0 };
+    if (dSample < tExit && dSample <= maxDist) {
+      // The march would have sampled in here, so this is a cell it saw.
+      if (n >= groundN) {
+        const dg = SAMPLE_FIRST + SAMPLE_STEP * groundN;
+        const px = origin.x + dx * dg;
+        const pz = origin.z + dz * dg;
+        return {
+          hit: true,
+          dist: dg,
+          point: { x: px, y: 0, z: pz },
+          placePos: { x: Math.floor(px), y: 0, z: Math.floor(pz) },
+          normal: { x: 0, y: 1, z: 0 },
+        };
+      }
 
-      return {
-        hit: true,
-        dist: d,
-        point: { x: px, y: py, z: pz },
-        tile: t,
-        placePos: { x: gx + normal.x, y: Math.max(0, gy + normal.y), z: gz + normal.z },
-        normal,
-      };
+      const tile = world.getTileAt(gx, gy, gz);
+      if (tile) {
+        const nx = prevX - gx;
+        const ny = prevY - gy;
+        const nz = prevZ - gz;
+        const normal: Vec3 =
+          Math.abs(nx) + Math.abs(ny) + Math.abs(nz) === 1
+            ? { x: nx, y: ny, z: nz }
+            : { x: 0, y: 1, z: 0 };
+        return {
+          hit: true,
+          dist: dSample,
+          point: {
+            x: origin.x + dx * dSample,
+            y: origin.y + dy * dSample,
+            z: origin.z + dz * dSample,
+          },
+          tile,
+          placePos: { x: gx + normal.x, y: Math.max(0, gy + normal.y), z: gz + normal.z },
+          normal,
+        };
+      }
+
+      prevX = gx;
+      prevY = gy;
+      prevZ = gz;
     }
 
-    prevGx = gx;
-    prevGy = gy;
-    prevGz = gz;
+    if (tExit > maxDist) break;
+
+    if (nextX <= nextY && nextX <= nextZ) {
+      gx += stepX;
+      nextX += deltaX;
+    } else if (nextY <= nextZ) {
+      gy += stepY;
+      nextY += deltaY;
+    } else {
+      gz += stepZ;
+      nextZ += deltaZ;
+    }
+    t = tExit;
   }
 
   return { hit: false, dist: maxDist };
