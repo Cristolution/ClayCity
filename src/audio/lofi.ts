@@ -1,3 +1,5 @@
+import { audioBuses } from './audio_buses.ts';
+
 /**
  * Procedural Web Audio Lo-Fi chill synthesizer.
  * Zero external audio files: warm Rhodes electric piano chords, muted sub-bass,
@@ -89,17 +91,16 @@ export class LoFiAudioEngine {
 
   private ensureGraph(): void {
     if (this.ctx) return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    // The bus system owns the audio context, so there is one context and one
+    // mix rather than a separate graph per engine.
+    const ctx = audioBuses.ensureContext();
+    if (!ctx) return;
 
-    const ctx = new AudioCtx();
     this.ctx = ctx;
 
     const master = ctx.createGain();
     master.gain.value = 0;
-    master.connect(ctx.destination);
+    master.connect(audioBuses.bus('music') ?? ctx.destination);
     this.masterGain = master;
 
     // Warm tape low-pass filter on the whole mix

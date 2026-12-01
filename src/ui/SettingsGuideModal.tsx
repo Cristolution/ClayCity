@@ -1,8 +1,9 @@
-import { Gamepad2, Info, Keyboard, RotateCcw, Sliders, Volume2, X } from 'lucide-react';
+import { Gamepad2, Info, Keyboard, RotateCcw, Sliders, Volume2, VolumeX, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { audioBuses } from '../audio/audio_buses.ts';
 import type { GamepadSnapshot, InputManager, InputSettings } from '../input/input_manager.ts';
 
-export type SettingsTab = 'guide' | 'controller' | 'about';
+export type SettingsTab = 'guide' | 'controller' | 'audio' | 'about';
 
 interface SettingsGuideModalProps {
   initialTab?: SettingsTab;
@@ -121,6 +122,7 @@ export function SettingsGuideModal({
           <div className="flex flex-wrap items-center gap-2">
             {tabBtn('guide', 'Control Guide', Keyboard)}
             {tabBtn('controller', 'Controller & Input Settings', Sliders)}
+            {tabBtn('audio', 'Audio', Volume2)}
             {tabBtn('about', 'About & License', Info)}
           </div>
           <button
@@ -393,6 +395,66 @@ export function SettingsGuideModal({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'audio' && (
+            <div className="flex flex-col gap-4">
+              <div className="rounded-[10px] border border-[#222526]/10 bg-white p-4 dark:border-[#EAE8E3]/12 dark:bg-[#262B38]">
+                <div className="flex items-center gap-2">
+                  <Volume2 className="h-4 w-4" style={{ color: accentColor }} />
+                  <h3 className="text-sm font-bold">Mix</h3>
+                </div>
+                <p className="mt-1 text-xs text-[#686661] dark:text-[#A1A6B3]">
+                  Music, effects and ambience run on their own buses, so each can be
+                  faded or silenced without touching the others.
+                </p>
+
+                <div className="mt-4 space-y-4">
+                  {(
+                    [
+                      ['music', 'Music'],
+                      ['sfx', 'Effects'],
+                      ['ambience', 'Ambience'],
+                    ] as const
+                  ).map(([bus, label]) => (
+                    <div key={bus} className="flex items-center gap-3">
+                      <button
+                        onClick={() => audioBuses.toggleMuted(bus)}
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-xs transition ${
+                          audioBuses.isMuted(bus)
+                            ? 'border-[#222526]/15 bg-[#E6E4DF] text-[#686661] dark:border-[#EAE8E3]/12 dark:bg-[#2A2F3D]'
+                            : 'border-transparent text-white'
+                        }`}
+                        style={audioBuses.isMuted(bus) ? undefined : { backgroundColor: accentColor }}
+                        aria-label={audioBuses.isMuted(bus) ? `Unmute ${label}` : `Mute ${label}`}
+                      >
+                        {audioBuses.isMuted(bus) ? (
+                          <VolumeX className="h-4 w-4" />
+                        ) : (
+                          <Volume2 className="h-4 w-4" />
+                        )}
+                      </button>
+                      <span className="w-16 shrink-0 text-xs font-medium text-[#222526] dark:text-[#EAE8E3]">
+                        {label}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={audioBuses.getVolume(bus)}
+                        onChange={(e) => audioBuses.setVolume(bus, Number(e.target.value))}
+                        className="h-1 flex-1 cursor-pointer accent-[#19B3A6]"
+                        aria-label={`${label} volume`}
+                      />
+                      <span className="font-mono-num w-10 shrink-0 text-right text-[11px] text-[#686661] dark:text-[#A1A6B3]">
+                        {Math.round(audioBuses.getVolume(bus) * 100)}%
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>

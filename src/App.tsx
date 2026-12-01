@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ambience } from './audio/ambience.ts';
+import { audioBuses } from './audio/audio_buses.ts';
+import { updateFootsteps } from './audio/footsteps.ts';
+import { kartEngine } from './audio/kart_engine.ts';
 import { lofiAudio } from './audio/lofi.ts';
+import { useUiSounds } from './audio/ui_sounds.ts';
 import { combatSfx } from './audio/sfx.ts';
 import { defaultRegistry } from './core/data_registry.ts';
 import type { GameContext, GameMode } from './core/game_mode.ts';
@@ -56,6 +61,27 @@ const TIME_BY_KNOB: ClayTimeOfDay[] = ['day', 'dusk', 'night'];
 
 export default function App() {
   const [screen, setScreen] = useState<ScreenMode>('home');
+
+  // Every button in the game gets a click and a hover, without any of them
+  // having to ask for it.
+  useUiSounds();
+
+  // The ambient bed waits for a real gesture. The app boots a background
+  // session on load, which is not a gesture, and a browser will not let an
+  // audio context start outside one.
+  useEffect(() => {
+    const startAmbience = () => {
+      ambience.start();
+      window.removeEventListener('pointerdown', startAmbience);
+      window.removeEventListener('keydown', startAmbience);
+    };
+    window.addEventListener('pointerdown', startAmbience);
+    window.addEventListener('keydown', startAmbience);
+    return () => {
+      window.removeEventListener('pointerdown', startAmbience);
+      window.removeEventListener('keydown', startAmbience);
+    };
+  }, []);
   const [accentColor, setAccentColor] = useState('#19B3A6');
   const [activeCharacterId, setActiveCharacterId] = useState('clay_knight');
   const [activeGameId, setActiveGameId] = useState('parkour');
@@ -149,6 +175,7 @@ export default function App() {
 
   const toggleMusic = useCallback(() => {
     const next = lofiAudio.toggle();
+    audioBuses.setMuted('music', !next);
     setMusicOn(next);
   }, []);
 
@@ -678,6 +705,26 @@ export default function App() {
           renderer.setGhostPreview(false, 'block', 0, 0, 0, 0);
         }
 
+        // Footsteps, the engine note and the ambience bed.
+        if (player) {
+          updateFootsteps(worldRef.current, player, frameDt);
+        }
+        const driving = player?.vehicleId
+          ? worldRef.current.vehicles.find((v) => v.id === player.vehicleId)
+          : undefined;
+        if (driving) {
+          kartEngine.start();
+          const topSpeed = 28;
+          kartEngine.update(
+            Math.min(1, Math.abs(driving.speed) / topSpeed),
+            driving.boosting,
+            Math.min(1, Math.abs(driving.speed) / topSpeed),
+          );
+        } else {
+          kartEngine.stop();
+        }
+        ambience.update(performance.now());
+
         const activeGearId =
           player && player.gearIds.length > 0
             ? player.gearIds[player.activeGearIndex % player.gearIds.length]
@@ -745,6 +792,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     rendererRef.current?.setTimeOfDay(timeOfDay);
+    ambience.setTime(timeOfDay);
     try {
       localStorage.setItem('clay_dark_mode', darkMode ? '1' : '0');
     } catch {

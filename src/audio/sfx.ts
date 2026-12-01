@@ -1,3 +1,5 @@
+import { audioBuses } from './audio_buses.ts';
+
 /**
  * Lightweight Web Audio synthesizer for crisp shooter SFX:
  * weapon shots, hitmarkers, headshot chimes, reloads, and explosions.
@@ -10,11 +12,10 @@ class CombatSfxEngine {
   private ensureCtx(): AudioContext | null {
     if (!this.enabled || typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const Ctor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Ctor) return null;
-      this.ctx = new Ctor();
+      // The bus system owns the audio context, so the whole game shares one
+      // mix and one set of faders.
+      this.ctx = audioBuses.ensureContext();
+      if (!this.ctx) return null;
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -72,7 +73,7 @@ class CombatSfxEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(audioBuses.bus('sfx') ?? ctx.destination);
     src.start(now);
     src.stop(now + dur);
 
@@ -104,7 +105,7 @@ class CombatSfxEngine {
     gain.gain.setValueAtTime(crit ? 0.14 : 0.1, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(audioBuses.bus('sfx') ?? ctx.destination);
     osc.start(now);
     osc.stop(now + 0.08);
   }
@@ -121,7 +122,7 @@ class CombatSfxEngine {
     gain.gain.setValueAtTime(0.05, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(audioBuses.bus('sfx') ?? ctx.destination);
     osc.start(now);
     osc.stop(now + 0.1);
   }
@@ -140,7 +141,7 @@ class CombatSfxEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(audioBuses.bus('sfx') ?? ctx.destination);
     src.start(now);
     src.stop(now + 0.35);
   }
