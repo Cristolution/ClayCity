@@ -396,7 +396,34 @@ then jumped. The position was already interpolated; only the progress was not.
 
 ---
 
-## Phase 10 — Still to come
+## Phase 10 — The sound
+
+Music, effects and ambience now run on their own buses feeding a master, each
+with a mute and a volume, with the volume stored linearly and applied in
+decibels. The settings panel has a mixer.
+
+Footsteps are synthesised per surface — stone, wood, grass, gravel and water
+each have their own timbre — and the surface comes from the tile under the
+foot. The interface gives every button a click and a hover. The ambient bed
+follows the time of day, the daytime has the occasional bird, and the kart's
+engine note is synthesised from its speed.
+
+Three things had to be got right for any of it to work:
+
+- The ambience bus stored its volume under a key built from the bus name, so
+  it was stored under `ambience_vol` while the settings held `amb_vol`. The
+  volume came back undefined and the audio graph was handed a non-finite
+  value, which took the whole app down.
+- An audio context may only start inside a user gesture, and the app boots a
+  background session on load, which is not one. The context is created by a
+  click and nothing else: a hover, a footstep and the frame loop use the
+  graph only if it already exists.
+- The mix is shared, so the music and the combat sounds use the bus system's
+  context rather than one of their own.
+
+---
+
+## Phase 11 — Still to come
 
 - **The gun hold.** The weapon is in the right hand and the pose reads, but
   the left arm does not yet support the barrel the way the reference does.
