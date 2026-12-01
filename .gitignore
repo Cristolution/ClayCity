@@ -20,3 +20,16 @@ coverage/
 
 # Design-tool cache
 .impeccable/
+
+# Editor and OS cruft
+.vscode/
+.idea/
+Thumbs.db
+*.tsbuildinfo
+
+# Keys and credentials, in case one ever lands in the tree
+*.pem
+*.key
+id_rsa*
+*.p12
+*.pfx
